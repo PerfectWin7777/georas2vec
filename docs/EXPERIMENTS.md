@@ -21,7 +21,8 @@ v0.8** (§ 5); v0.7 stays available as revision `v0.7` of the model repository.
 | **Synthetic, 4 continents** | 672 rendered tiles of the test split | no regression elsewhere |
 | **BRGM Calvados** | 3 windows of 2048 × 2048 px (8.6 km, ≈ 4.2 m/px) of the 1:50 000 scan of département 014, truth = BD Charm-50 | unseen map series; Calvados and its neighbours (050, 061, 027) never used for training |
 
-All models are evaluated with **the published inference chain** (mutex watershed at scale 1 and ×1.25, fused;
+All models are evaluated with **the published inference chain** (mutex watershed at scale 1 and ×1.25, fused —
+×1.5 from § 5.6 on;
 faults skeletonised and vectorised): `training/usgs_cmp.py`, `training/brgm_test.py`.
 
 Metrics:
@@ -209,6 +210,42 @@ contact 0.56, coast 0.32, fault 0.63, text 0.48, other line 0.22, topographic 0.
 ![Layer separation on a BRGM sheet](img/layers_brgm.png)
 - The remaining BRGM weakness is the small units, the same failure as every run trained on BRGM tiles (§ 3.2, point 5):
   it points to the BRGM reference for small units rather than to the architecture.
+
+### 5.6 Inference-time tests on v0.8 (no training)
+
+**Enlarged scale of the two-scale fusion** (mutex watershed at scale 1 and at an enlarged scale, partitions intersected):
+
+| enlarged scale | USGS official | USGS + topo added | BRGM Calvados |
+|---|---|---|---|
+| ×1.25 (v0.7 default) | 93.0 / 77.4 / 98.0 / 0.78 | 89.1 / 75.2 / 96.9 / 0.78 | 82.9 / 42.7 / 90.0 / 0.45 |
+| **×1.5 (v0.8 default)** | **93.4** / 78.7 / **98.2** / 0.78 | 90.6 / 75.6 / 96.8 / 0.79 | **84.7** / 45.8 / 90.8 / 0.45 |
+| ×2 | 93.1 / **79.6** / 98.1 / 0.78 | – | 84.3 / **47.8** / **91.8** / 0.45 |
+
+<sub>large / small / area / fault F1. ×1.5 chosen: best large units, ×2 costs about twice the inference time.</sub>
+
+**Small BRGM units: merged, not ambiguous.** Of the small reference units (40–1000 px) on the three Calvados
+windows, v0.7 recovers 68 %, merges 23 % into a neighbour and splits 9 %; v0.8 recovers 49 %, merges 48 % and
+splits 3 %. The merged units differ clearly in colour from the neighbour they are merged with (median ΔE in CIE-Lab
+28.5; 91 % above 10): the network sees the difference but does not cut.
+
+**Re-splitting polygons by plate colour** (2-means in Lab on the median-filtered plate, split when ΔE ≥ 15) —
+rejected: BRGM small units +2.2 points, USGS small units −2.4 points (patterned and faded units are cut).
+
+**Road / fault confusion of the separator on real sheets.** On the Calvados windows, of the pixels the separator
+labels *fault*, 7 % lie on a reference fault, 26 % on a unit contact and 68 % elsewhere (roads, tracks); it finds
+96 % of the reference faults. The segmentation network is precise (83 % of its fault pixels lie on a reference fault)
+but misses many faults (F1 0.45).
+
+### 5.7 Next run (Kaggle `georas2vec-refine`, from v0.8)
+
+- separator fine-tuned with **real BRGM tiles** whose ink classes are derived from the vectors: thin dark line
+  (grey closing − L* > 18) on a reference fault → fault, on a unit boundary → contact, elsewhere → topographic; no
+  line → none; uncertain pixels ignored; no plate loss on real tiles (30 % of separator batches);
+- segmentation network fine-tuned 8 000 steps: 25 % layered synthetic tiles (exact small units, topographic
+  background on half of them), 10 % BRGM tiles with units < 1000 px masked out of the affinity loss, real USGS 35 %
+  raised to 50 % in the last quarter, checkpoint chosen with USGS validation weighted 0.75;
+- adoption rule against v0.8 at ×1.5: USGS official regression ≤ 0.5 point, no synthetic regression, BRGM small
+  units and fault F1 up.
 
 ## 6. Questions a reader may ask
 

@@ -68,13 +68,14 @@ held-out map region.
 
 | test (large units / small units / area in the correct polygon / fault F1) | v0.7 | **v0.8** |
 |---|---|---|
-| real scans, USGS GMNA 300 dpi (78 tiles, official test split) | **94.5** / 77.0 / **98.5** / 0.78 | 93.0 / **77.4** / 98.0 / 0.78 |
-| same scans with a topographic background printed over them | 85.5 / 73.0 / 73.7 / 0.44 | **89.1** / **75.2** / **96.9** / **0.78** |
-| BRGM 1:50 000 sheet, Calvados (map series never seen in training) | **83.1** / **63.4** / 70.4 / 0.07 | 82.9 / 42.7 / **90.0** / **0.45** |
+| real scans, USGS GMNA 300 dpi (78 tiles, official test split) | **94.5** / 77.0 / **98.5** / 0.78 | 93.4 / **78.7** / 98.2 / 0.78 |
+| same scans with a topographic background printed over them | 85.5 / 73.0 / 73.7 / 0.44 | **90.6** / **75.6** / **96.8** / **0.79** |
+| BRGM 1:50 000 sheet, Calvados (map series never seen in training) | 83.1 / **63.4** / 70.4 / 0.07 | **84.7** / 45.8 / **90.8** / **0.45** |
 | synthetic maps, 4 continents (530 tiles) | 87.5 / 76.2 / 91.2 / 0.98 | **88.0** / **76.6** / **91.8** / 0.97 |
 
 <sub>A reference unit is recovered when a predicted polygon matches it with IoU ≥ 0.5; small = &lt; 1000 px.
-Fault F1: line level, 2 px tolerance. Synthetic row: metric of the training notebook. All protocols and every run
+Fault F1: line level, 2 px tolerance. v0.7 with its default enlarged scale ×1.25, v0.8 with ×1.5. Synthetic row: metric of
+the training notebook. All protocols and every run
 behind these numbers: [`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md).</sub>
 
 ![Official test split scores (v0.7)](docs/img/results_test_scores.png)
@@ -101,9 +102,10 @@ each ink layer). The segmentation network starts from v0.7 weights, so it keeps 
 
 ![Layer separation on a BRGM sheet](docs/img/layers_brgm.png)
 
-Result: on maps with a topographic background the area in the correct polygon goes from 73.7 % to 96.9 % and fault
-detection no longer degrades (F1 0.78 with or without background); on the French sheet the area goes from 70 % to
-90 % and faults are found (F1 0.07 → 0.45). The price is 1.5 points on large units of clean small-scale scans.
+Result: on maps with a topographic background the area in the correct polygon goes from 73.7 % to 96.8 % and fault
+detection no longer degrades (F1 0.78–0.79 with or without background); on the French sheet the area goes from 70 %
+to 91 % and faults are found (F1 0.07 → 0.45). The price is 1.1 points on large units of clean small-scale scans;
+small units are better than with v0.7.
 v0.7 stays available: `GEORAS2VEC_REVISION=v0.7`.
 
 ![Four continents](docs/img/results_continents.png)
@@ -242,7 +244,7 @@ The code that builds the tiles is in [`dataset/`](dataset/).
 - **Coverage**: evaluated mostly on North-American real scans. Other map series may need a legend CSV with
   swatch boxes.
 - **Detailed maps with a topographic background** (e.g. BRGM 1:50 000): v0.8 handles the background, but small
-  units are often merged (42.7 % recovered on the French test sheet, 63.4 % with v0.7), and on real sheets the
+  units are often merged (45.8 % recovered on the French test sheet, 63.4 % with v0.7), and on real sheets the
   separator still labels many roads as faults (the segmentation network is not misled). Every training run and
   diagnostic, including the failed ones, is in [`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md).
 
