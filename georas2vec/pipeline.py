@@ -113,7 +113,7 @@ def vectorize_units(lab, transform, crs, smooth_px=None):
 # réglages validés (banc de validation, confirmés sur le test) : seuil failles 0.2 (F1 réel 0.63 -> 0.76), région minimale 20 px
 FAULT_THR, MWS_MIN, MWS_BETA = 0.2, 20, 1.0
 
-INFER_SCALE = float(os.environ.get("GEORAS2VEC_SCALE", 1.25))   # échelle d'agrandissement (petits polygones)
+INFER_SCALE = float(os.environ.get("GEORAS2VEC_SCALE", 1.5))    # échelle d'agrandissement (petits polygones) ; 1.5 depuis v0.8
 INFER_FUSE = os.environ.get("GEORAS2VEC_FUSE", "1") == "1"         # fusion échelle 1 + échelle agrandie (voir JOURNAL v0.4)
 
 

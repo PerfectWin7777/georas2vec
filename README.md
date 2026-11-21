@@ -147,7 +147,7 @@ validation step by the user recovers more.</sub>
    the pixel belongs to the same unit as its neighbours at 10 offsets (1–27 px). It also predicts a fault
    probability map.
 2. **Polygons**: a mutex watershed turns the affinities into regions. It runs twice, at scale 1 and on the image
-   enlarged ×1.25, and the two partitions are intersected. Scale 1 separates large units; the enlarged scale finds
+   enlarged ×1.5 (×1.25 before v0.8), and the two partitions are intersected. Scale 1 separates large units; the enlarged scale finds
    small ones.
 3. **Faults**: the fault map is skeletonised, split at junctions and traced into ordered lines.
 4. **Vectorisation**: shared boundaries are noded and simplified once for the whole map, so there are no gaps
