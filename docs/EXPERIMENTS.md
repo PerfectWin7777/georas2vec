@@ -247,6 +247,23 @@ but misses many faults (F1 0.45).
 - adoption rule against v0.8 at ×1.5: USGS official regression ≤ 0.5 point, no synthetic regression, BRGM small
   units and fault F1 up.
 
+### 5.8 Result of the refinement (Kaggle `georas2vec-refine`, 2.4 h T4)
+
+| test (large / small / area / fault F1, enlarged scale ×1.5) | v0.8 | refined |
+|---|---|---|
+| USGS official | **93.4** / 78.7 / 98.2 / **0.78** | 93.1 / 78.7 / 98.2 / 0.75 |
+| USGS + topo added | 90.6 / 75.6 / 96.8 / **0.79** | 90.7 / 75.7 / 96.9 / 0.74 |
+| BRGM Calvados | 84.7 / 45.8 / **90.8** / 0.45 | 84.8 / **47.9** / 90.0 / **0.49** |
+
+Separator on real BRGM training tiles: share of true faults among the pixels labelled *fault* 0.07 → **0.51**
+(validation on rendered tiles unchanged: plate error 13.7, IoU topographic 0.64, fault 0.64).
+
+- The frozen rule is formally met (USGS large −0.3, BRGM small units +2.1, BRGM faults +0.04), but USGS fault F1
+  drops by 0.03–0.05 and all segmentation changes are close to the run-to-run noise measured in § 3.2
+  (≈ 0.6 point on large units, ≈ 0.02 in fault F1).
+- The clear gain is in the separator: real sheets with vector-derived ink labels remove most of the road / fault
+  confusion of the ink map.
+
 ## 6. Questions a reader may ask
 
 **Why not train one bigger network on everything?** Runs joint, ft07, film and film2 show that the loss on USGS
