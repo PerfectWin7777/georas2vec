@@ -39,6 +39,36 @@ def load_legend(csv, rgb):
     return out
 
 
+def read_rgb(src):
+    """Lit un raster georeference en RGB uint8 : gere 1 bande palettisee, niveaux de gris, RGB/RGBA et 16-bit."""
+    if src.count == 1:
+        band = src.read(1)
+        try:
+            cmap = src.colormap(1)
+        except ValueError:
+            cmap = None
+        if cmap:
+            lut = np.zeros((max(cmap) + 1, 3), np.uint8)
+            for k, rgba in cmap.items():
+                lut[k] = rgba[:3]
+            return lut[np.clip(band, 0, len(lut) - 1)]
+        arr = np.repeat(band[..., None], 3, axis=-1)
+    else:
+        arr = np.moveaxis(src.read([1, 2, 3]), 0, -1)
+    if arr.dtype == np.uint8:
+        return np.ascontiguousarray(arr)
+    a = arr.astype(np.float32)
+    if np.issubdtype(arr.dtype, np.integer):
+        mx = float(np.iinfo(arr.dtype).max)
+        if a.max() <= 255.0:
+            mx = 255.0
+        return np.ascontiguousarray(np.clip(a * (255.0 / max(mx, 1.0)), 0, 255).astype(np.uint8))
+    lo, hi = float(np.nanmin(a)), float(np.nanmax(a))
+    if hi <= 1.0 and lo >= 0.0:
+        return np.ascontiguousarray(np.clip(a * 255.0, 0, 255).astype(np.uint8))
+    return np.ascontiguousarray(np.clip((a - lo) * (255.0 / max(hi - lo, 1e-6)), 0, 255).astype(np.uint8))
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("raster"); ap.add_argument("legend", help="legend CSV, OR an image of the printed legend (read automatically)")
@@ -49,30 +79,33 @@ if __name__ == "__main__":
     ap.add_argument("--tta", action="store_true", help="average over 4 flips (slower, not better on average)")
     ap.add_argument("--lang", default="en", choices=["en", "fr"], help="language of layer / column names and values (default: en)")
     a = ap.parse_args()
-    import easyocr
+    import easyocr, torch
     A = georas2vec.fetch_assets(a.assets)
     with rasterio.open(a.raster) as s:
-        rgb = np.moveaxis(s.read([1, 2, 3]), 0, -1).astype(np.uint8); tr, crs = s.transform, s.crs
+        rgb = read_rgb(s); tr, crs = s.transform, s.crs
     PL.CODE_READER = CR.Reader(A["code_reader"]); PL.SWATCH_ENC = SM.load_encoder(A["swatch_encoder"])
     if a.legend_box or not a.legend.lower().endswith(".csv"):
+        ox = oy = 0
         if a.legend_box:
-            x0, y0, x1, y1 = (int(v) for v in a.legend_box.split(","))
-            limg = rgb[y0:y1, x0:x1]
+            ox, oy, x1, y1 = (int(v) for v in a.legend_box.split(","))
+            limg = rgb[oy:y1, ox:x1]
         else:
             from PIL import Image
             Image.MAX_IMAGE_PIXELS = None
             limg = np.asarray(Image.open(a.legend).convert("RGB"))
         legend = LR.read_legend_v2(limg, PL.CODE_READER)
+        if a.legend_box and len(legend):
+            legend["x0"] = legend["x0"] + ox; legend["x1"] = legend["x1"] + ox
+            legend["y0"] = legend["y0"] + oy; legend["y1"] = legend["y1"] + oy
         if a.save_legend:
             legend.reset_index()[["code", "nom", "age", "lithologie", "x0", "y0", "x1", "y1", "couleur_hex", "conf"]].to_csv(a.save_legend, index=False)
             print("legend read automatically ->", a.save_legend, "(review it; a corrected CSV can be passed instead)")
     else:
         legend = load_legend(a.legend, rgb)
     print(f"map {rgb.shape[1]}×{rgb.shape[0]} px | legend: {len(legend)} units")
-    model = PL.load_model(A["weights"])
-    reader = easyocr.Reader(["en"], gpu=False, verbose=False)
-    orig = PL.read_text
-    PL.read_text = lambda img, rd, **kw: PL.reread_codes(img, orig(img, rd, **kw))   # codes relus par le lecteur spécialisé
+    use_gpu = torch.cuda.is_available() and os.environ.get("GEORAS2VEC_DEVICE", "auto") != "cpu"
+    model = PL.load_model(A["weights"], device="cuda" if use_gpu else "cpu")
+    reader = easyocr.Reader(["en"], gpu=use_gpu, verbose=False)
     P, F, lab, pf = PL.run(rgb, tr, crs, model, legend, reader, A["naming"], a.out, tta=a.tta,
                            ranker_pkl=A["ranker"], water_pkl=A["water"], prop_pkl=A["propagation"], lang=a.lang)
     n = P.code.ne("").sum()

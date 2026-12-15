@@ -20,19 +20,25 @@ import gc_model as M
 
 
 # ------------------------------------------------------------------ 1. modèle
-def load_model(path):
+def load_model(path, device=None):
+    if device is None:
+        env = os.environ.get("GEORAS2VEC_DEVICE", "cpu").lower()
+        device = ("cuda" if torch.cuda.is_available() else "cpu") if env == "auto" else env
     ck = torch.load(path, map_location="cpu", weights_only=True)
     cfg = ck["cfg"]
     M.CFG.update(cfg); M.OFFSETS[:] = cfg["offsets"]
     model = M.GeoRas2VecNet(cfg, pretrained=False)
     model.load_state_dict({k: v.float() for k, v in ck["state_dict"].items()})
-    return model.eval()
+    return model.to(device).eval()
 
 
 @torch.no_grad()
 def _run(model, im):
-    x = torch.from_numpy(np.ascontiguousarray(im).transpose(2, 0, 1).copy())[None]
-    return torch.sigmoid(model(x).float())[0].numpy()
+    dev = next(model.parameters()).device
+    x = torch.from_numpy(np.ascontiguousarray(im).transpose(2, 0, 1).copy())[None].to(dev)
+    with torch.autocast(dev.type, enabled=dev.type == "cuda"):
+        out = model(x)
+    return torch.sigmoid(out.float())[0].cpu().numpy()
 
 
 def _tta(model, im, offsets):
@@ -155,6 +161,44 @@ def segment_scale(model, rgb, tta=False, scale=None):
 FAULT_LINE_THR = 0.05   # choisi sur la validation (scans réels F1 0.75 ; test 0.80 ; synthétique 0.88)
 
 
+def _crs_to_meters_factor(crs):
+    """Facteur de conversion vers le mètre pour un SCR projeté (None si géographique ou inconnu)."""
+    if crs is None:
+        return 1.0
+    try:
+        from pyproj import CRS
+        c = CRS.from_user_input(crs)
+        if c.is_geographic:
+            return None
+        return float(c.axis_info[0].unit_conversion_factor or 1.0)
+    except Exception:
+        return 1.0
+
+
+def _geom_lengths_km(gdf):
+    """Longueurs en km, exactes sur l'ellipsoïde WGS84 si le SCR est géographique."""
+    if not len(gdf):
+        return pd.Series([], dtype=float, index=gdf.index)
+    fac = _crs_to_meters_factor(gdf.crs)
+    if fac is None:
+        from pyproj import Geod
+        geod = Geod(ellps="WGS84")
+        return pd.Series([abs(geod.geometry_length(g)) / 1000.0 for g in gdf.geometry], index=gdf.index).round(2)
+    return (gdf.length * fac / 1000.0).round(2)
+
+
+def _geom_areas_km2(gdf):
+    """Surfaces en km², exactes sur l'ellipsoïde WGS84 si le SCR est géographique."""
+    if not len(gdf):
+        return pd.Series([], dtype=float, index=gdf.index)
+    fac = _crs_to_meters_factor(gdf.crs)
+    if fac is None:
+        from pyproj import Geod
+        geod = Geod(ellps="WGS84")
+        return pd.Series([abs(geod.geometry_area_perimeter(g)[0]) / 1e6 for g in gdf.geometry], index=gdf.index).round(3)
+    return (gdf.area * (fac ** 2) / 1e6).round(3)
+
+
 def vectorize_faults(pf, transform, crs, thr=None, min_px=8):
     """Failles : squelette de la carte de probabilité (petites coupures refermées), découpé aux jonctions,
     chaque tronçon ordonné puis raccroché à ses jonctions."""
@@ -165,7 +209,7 @@ def vectorize_faults(pf, transform, crs, thr=None, min_px=8):
         if len(path) >= 2:
             lines.append(LineString([transform * (x + 0.5, y + 0.5) for y, x in path]).simplify(abs(transform.a)))
     F = gpd.GeoDataFrame({"type": ["indéterminée"] * len(lines)}, geometry=lines, crs=crs)
-    F["longueur_km"] = (F.length / 1000).round(2)
+    F["longueur_km"] = _geom_lengths_km(F)
     return F
 
 
@@ -546,9 +590,10 @@ QML_UNITS = open(os.path.join(HERE, "qml_units.xml")).read() if os.path.exists(o
 QML_FAULTS = open(os.path.join(HERE, "qml_faults.xml")).read() if os.path.exists(os.path.join(HERE, "qml_faults.xml")) else None
 
 
-LANG = os.environ.get("GEORAS2VEC_LANG", os.environ.get("GEORAS2VEC_LANG", "en"))
+LANG = os.environ.get("GEORAS2VEC_LANG", "en")
 OUT_NAMES = {
     "fr": dict(layers=("geologie", "geologie_failles", "geologie_legende"), cols={}, src={}, legend_cols={},
+               fault_cols={}, fault_type={},
                unnamed="Unité non identifiée", water="Eau, glace ou hors carte (pas d'unité géologique visible)"),
     "en": dict(layers=("geology", "geology_faults", "geology_legend"),
                cols={"nom": "name", "lithologie": "lithology", "source_nom": "source", "confiance": "confidence",
@@ -557,6 +602,7 @@ OUT_NAMES = {
                     "couleur de la légende": "legend colour", "non identifiée": "unidentified",
                     "non identifiée – suggestion probable": "unidentified (probable suggestion)", "eau ou hors carte": "water / outside the map"},
                legend_cols={"nom": "name", "lithologie": "lithology", "couleur_hex": "legend_colour"},
+               fault_cols={"longueur_km": "length_km"}, fault_type={"indéterminée": "undetermined"},
                unnamed="Unidentified unit", water="Water, ice or outside the map (no geological unit)"),
 }
 
@@ -610,6 +656,8 @@ def analyse_blocks(rgb, model, legend, reader, naming_pkl, ranker_pkl, water_pkl
             sub = np.ascontiguousarray(rgb[y:y + B, x:x + B])
             l, p = segment(model, sub, tta=tta)
             words = read_text(sub, reader, allow=allow)
+            if CODE_READER is not None and "code_lu" not in words:
+                words = reread_codes(sub, words)
             N = name_polygons(sub, l, words, legend, naming_pkl, flt=(p > 0.5).astype(np.uint8), ranker_pkl=ranker_pkl)
             N = mark_water(sub, l, words, N, water_pkl)
             l = np.where(l > 0, l + off, 0).astype(np.int32); N.index = N.index + off
@@ -624,14 +672,18 @@ def finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang=None):
     P = P.join(N, on="pid")
     P["code"] = P.code.fillna(""); P["source_nom"] = P.source_nom.fillna("non identifiée")
     lg = legend.reindex(P.code)
-    P["nom"] = np.where(P.code != "", (P.code + " – " + lg.lithologie.fillna("").values).str.strip(" –"), "Unité non identifiée")
+    lg_nom = lg["nom"].fillna("").astype(str).values if "nom" in lg else np.full(len(P), "")
+    lg_lith = lg["lithologie"].fillna("").astype(str).values if "lithologie" in lg else np.full(len(P), "")
+    has_custom_nom = (lg_nom != "") & (lg_nom != P.code.values)
+    fallback_nom = (P.code + " – " + lg_lith).str.strip(" –")
+    P["nom"] = np.where(P.code != "", np.where(has_custom_nom, lg_nom, fallback_nom), "Unité non identifiée")
     P["nom"] = np.where(P.source_nom == "eau ou hors carte", "Eau, glace ou hors carte (pas d'unité géologique visible)", P.nom)
-    P["age"] = [clean_age(a) for a in lg.age.fillna("").values]; P["lithologie"] = lg.lithologie.fillna("").values
+    P["age"] = [clean_age(a) for a in lg.age.fillna("").values]; P["lithologie"] = lg_lith
     med = [ndi.median(rgb[..., c], lab, P.pid.values) for c in range(3)]
     P["couleur_carte"] = ["#%02x%02x%02x" % tuple(int(v) for v in x) for x in zip(*med)]
     P["couleur_hex"] = np.where(P.code != "", lg.couleur_hex.fillna("").values, P.couleur_carte)
     P["couleur_hex"] = np.where(P.couleur_hex == "", P.couleur_carte, P.couleur_hex)
-    P["surface_km2"] = (P.area / 1e6).round(3)
+    P["surface_km2"] = _geom_areas_km2(P)
     P["id"] = np.arange(1, len(P) + 1)
     P = P[["id", "code", "nom", "age", "lithologie", "source_nom", "confiance", "texte_lu", "suggestions",
            "couleur_hex", "couleur_carte", "surface_km2", "geometry"]]
@@ -641,7 +693,10 @@ def finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang=None):
         P["nom"] = np.where(P.nom == OUT_NAMES["fr"]["unnamed"], O["unnamed"], np.where(P.nom == OUT_NAMES["fr"]["water"], O["water"], P.nom))
         P["source_nom"] = P.source_nom.map(lambda v: O["src"].get(v, v))
         P = P.rename(columns=O["cols"])
-    export_gpkg(out_gpkg, P, F, legend.loc[legend.index.isin(P.code)], lang)
+        F["type"] = F["type"].map(lambda v: O["fault_type"].get(v, v))
+        F = F.rename(columns=O["fault_cols"])
+    used_leg = legend.loc[legend.index.isin(P.code)]
+    export_gpkg(out_gpkg, P, F, used_leg if len(used_leg) else legend, lang)
     return P, F
 
 

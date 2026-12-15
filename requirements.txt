@@ -12,3 +12,4 @@ geopandas>=1.0
 shapely>=2.0
 easyocr==1.7.2
 huggingface_hub>=0.24
+Pillow>=10.0

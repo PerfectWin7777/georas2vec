@@ -572,7 +572,9 @@ def render_map(src, U, lines, rng, px_m, overrides=None, layers=False):
         b = np.zeros_like(land)
         b[:, 1:] |= U[:, 1:] != U[:, :-1]
         b[1:, :] |= U[1:, :] != U[:-1, :]
-        b &= land | np.roll(land, 1, 0) | np.roll(land, 1, 1)
+        land_up = np.zeros_like(land); land_up[1:, :] = land[:-1, :]
+        land_left = np.zeros_like(land); land_left[:, 1:] = land[:, :-1]
+        b &= land | land_up | land_left
         coast = np.zeros_like(land)
         coast[:, 1:] |= land[:, 1:] != land[:, :-1]
         coast[1:, :] |= land[1:, :] != land[:-1, :]
@@ -628,6 +630,7 @@ def render_map(src, U, lines, rng, px_m, overrides=None, layers=False):
                 c = c[keep]
                 if len(c) > 30:
                     _dashed(d, c[:, 1], c[:, 0], col, 2, 10, 6) if rng.random() < .5 else d.line(list(zip(c[:, 1], c[:, 0])), fill=col, width=2)
+    mark(5)
     if sea_frac > 0.25 and rng.random() < 0.6:
         ys, xs = np.nonzero(~land[::16, ::16])
         if len(ys):
@@ -639,8 +642,9 @@ def render_map(src, U, lines, rng, px_m, overrides=None, layers=False):
             d.text(xy, t, font=f, fill=(int(rng.integers(20, 80)), int(rng.integers(80, 140)), int(rng.integers(170, 220))))
             note("o", xy, t, f)
 
-    mark(5)
+    mark(4)
     # --- graticule (méridiens / parallèles) + degrés
+    grat_labels = []
     for _ in range(rng.integers(0, 3)):
         col = tuple(int(v) for v in (rng.integers(0, 90, 3) if rng.random() < .6 else (rng.integers(150, 210), 120, rng.integers(150, 210))))
         a, b2 = rng.uniform(0, R, 2)
@@ -652,10 +656,13 @@ def render_map(src, U, lines, rng, px_m, overrides=None, layers=False):
             lab_xy = (rng.uniform(20, R - 80), a + 6)
         if rng.random() < 0.5:
             t, f = f"{rng.integers(0, 180)}°", font("bold", rng.uniform(22, 40))
-            d.text(lab_xy, t, font=f, fill=col)
-            note("o", lab_xy, t, f)
+            grat_labels.append((lab_xy, t, f, col))
 
     mark(5)
+    for lab_xy, t, f, col in grat_labels:
+        d.text(lab_xy, t, font=f, fill=col)
+        note("o", lab_xy, t, f)
+    mark(4)
     # --- rivières
     if rng.random() < 0.55:
         col = (int(rng.integers(60, 130)), int(rng.integers(150, 200)), int(rng.integers(210, 245)))
@@ -684,7 +691,10 @@ def render_map(src, U, lines, rng, px_m, overrides=None, layers=False):
         inst = cc_label(U, background=0, connectivity=1)
         n = inst.max()
         if n:
-            dist = ndi.distance_transform_edt(inst > 0)
+            bd = np.zeros(inst.shape, bool)
+            bd[:, 1:] |= inst[:, 1:] != inst[:, :-1]; bd[:, :-1] |= inst[:, 1:] != inst[:, :-1]
+            bd[1:, :] |= inst[1:, :] != inst[:-1, :]; bd[:-1, :] |= inst[1:, :] != inst[:-1, :]
+            dist = ndi.distance_transform_edt((inst > 0) & ~bd)
             idx = np.arange(1, n + 1)
             pos = ndi.maximum_position(dist, inst, idx)
             val = ndi.maximum(dist, inst, idx)
@@ -745,8 +755,10 @@ def render_map(src, U, lines, rng, px_m, overrides=None, layers=False):
     im = im.resize((TILE, TILE), flt_)
     if layers:
         pim = Image.fromarray(np.clip(plate, 0, 255).astype(np.uint8)).resize((TILE, TILE), flt_)
-        k = R // TILE                     # classe d'encre : la plus « forte » du bloc k x k (priorité au numéro le plus haut)
-        ink = ink.reshape(TILE, k, TILE, k).max(axis=(1, 3))
+        k = R // TILE                     # priorité sémantique : faille > contact > côte > texte > autre trait > aucune
+        prio = np.array([0, 4, 3, 5, 2, 1, 1], np.uint8)
+        inv_cls = np.array([0, 5, 4, 2, 1, 3], np.uint8)
+        ink = inv_cls[prio[ink].reshape(TILE, k, TILE, k).max(axis=(1, 3))]
 
     # --- impression / numérisation (mêmes tirages, appliqués à la carte et, en mode layers, à la plaque)
     ims = [im, pim] if layers else [im]

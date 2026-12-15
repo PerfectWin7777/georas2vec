@@ -43,6 +43,10 @@ def _flat_keys(code):
     for k in list(keys) + [code]:
         if "*" in k:
             keys.add(k.replace("*", ""))
+        # notations internationales avec tiret, barre ou tiret bas (ex. C3-4, j2a-b, O_Ey) : l'OCR peut omettre le séparateur
+        stripped = re.sub(r"[-/_]", "", k)
+        if stripped and stripped != k:
+            keys.add(stripped)
     return {k for k in keys if k and k != code}
 
 
@@ -67,13 +71,18 @@ def set_vocab(codes):
 
 def to_codes(txt):
     """Liste de (code, qualité) possibles pour un texte lu. Plusieurs codes si l'exposant est perdu : la légende tranche."""
+    if not VOCAB:
+        return []
     if not _FLAT or set().union(*_FLAT.values()) - VSET:
         set_vocab(VOCAB)
-    raw = re.sub(r"[^A-Za-z0-9€Є⁰¹²³⁴⁵⁶⁷⁸⁹]", "", txt).replace("€", "Є")
+    raw = re.sub(r"[^A-Za-z0-9€Є⁰¹²³⁴⁵⁶⁷⁸⁹\u0370-\u03ff\-/_]", "", txt).replace("€", "Є")
     if not raw:
         return []
     out = {raw: 1.0} if raw in VSET else {}
     variants = [raw] + [raw[0] + v for v in {raw[1:].replace("l", "1"), raw[1:].replace("z", "2"), raw[1:].replace("l", "1").replace("z", "2")} if v != raw[1:]]
+    raw_nosep = re.sub(r"[-/_]", "", raw)
+    if raw_nosep and raw_nosep != raw:
+        variants.append(raw_nosep)
     hits = set()
     for v in variants:
         hits |= _FLAT.get(v, set())
@@ -101,12 +110,12 @@ FEATS = ["dist_centre", "dist_boite", "sous_centre", "part_boite", "rang_dist", 
 def candidates(reg, wd):
     """Lignes de caractéristiques (une par polygone candidat) pour un mot lu."""
     inst, lum = reg["inst"], reg["lum"]
-    N = inst.shape[0]
-    x0, y0, x1, y1 = int(max(wd.x0, 0)), int(max(wd.y0, 0)), int(min(wd.x1, N - 1)), int(min(wd.y1, N - 1))
+    H, W = inst.shape
+    x0, y0, x1, y1 = int(max(wd.x0, 0)), int(max(wd.y0, 0)), int(min(wd.x1, W - 1)), int(min(wd.y1, H - 1))
     if x1 - x0 < 2 or y1 - y0 < 2:
         return []
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    X0, Y0, X1, Y1 = max(x0 - RADIUS, 0), max(y0 - RADIUS, 0), min(x1 + RADIUS, N - 1), min(y1 + RADIUS, N - 1)
+    X0, Y0, X1, Y1 = max(x0 - RADIUS, 0), max(y0 - RADIUS, 0), min(x1 + RADIUS, W - 1), min(y1 + RADIUS, H - 1)
     sub, slum = inst[Y0:Y1 + 1, X0:X1 + 1], lum[Y0:Y1 + 1, X0:X1 + 1]
     yy, xx = np.mgrid[Y0:Y1 + 1, X0:X1 + 1]
     dc = np.hypot(yy - cy, xx - cx)                                           # distance au centre de la boîte
@@ -117,7 +126,7 @@ def candidates(reg, wd):
     box = sub[y0 - Y0:y1 - Y0 + 1, x0 - X0:x1 - X0 + 1]
     light = slum[y0 - Y0:y1 - Y0 + 1, x0 - X0:x1 - X0 + 1] >= 120            # hors encre du texte
     nb = max(light.sum(), 1)
-    under = inst[int(cy), int(cx)]
+    under = inst[int(np.clip(cy, 0, H - 1)), int(np.clip(cx, 0, W - 1))]
     th, tw = y1 - y0, x1 - x0
     dmin_c = ndi.minimum(dc, sub, ids); dmin_b = ndi.minimum(db, sub, ids)
     pos_b = ndi.minimum_position(db, sub, ids)
@@ -138,9 +147,9 @@ def candidates(reg, wd):
         L = float(np.hypot(py - qy, px - qx))
         if L >= 3:
             n = int(L) + 1
-            sy = np.clip(np.round(np.linspace(qy, py, n)).astype(int), 0, N - 1)
-            sx = np.clip(np.round(np.linspace(qx, px, n)).astype(int), 0, N - 1)
-            ls = np.minimum.reduce([lum[np.clip(sy + a, 0, N - 1), np.clip(sx + b, 0, N - 1)] for a in (-1, 0, 1) for b in (-1, 0, 1)])
+            sy = np.clip(np.round(np.linspace(qy, py, n)).astype(int), 0, H - 1)
+            sx = np.clip(np.round(np.linspace(qx, px, n)).astype(int), 0, W - 1)
+            ls = np.minimum.reduce([lum[np.clip(sy + a, 0, H - 1), np.clip(sx + b, 0, W - 1)] for a in (-1, 0, 1) for b in (-1, 0, 1)])
             dark, lmean = float((ls[1:-1] < 120).mean()) if n > 2 else 0.0, float(ls.mean())
             cross = int((np.diff(inst[sy, sx]) != 0).sum())
         else:

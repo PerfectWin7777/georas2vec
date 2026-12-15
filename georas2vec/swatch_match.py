@@ -5,7 +5,6 @@ from PIL import Image
 from scipy import ndimage as ndi
 Image.MAX_IMAGE_PIXELS = None
 import code_reader as CR
-torch.set_num_threads(4)
 PH, PW = 32, 64
 
 # ---- cases de légende : image (texte noir effacé) + code vérifié
@@ -85,17 +84,27 @@ def embed_images(enc, imgs, bs=512):
 
 
 def poly_embeddings(enc, rgb, inst, ids, n=3, seed=0):
-    """Empreinte moyenne de quelques morceaux tirés dans chaque polygone."""
+    """Empreinte moyenne de quelques morceaux tirés dans chaque polygone (les pixels hors polygone sont remplis
+    avec la médiane du polygone pour éviter la contamination par les voisins sur petites unités)."""
     rng = np.random.default_rng(seed); patches, owner = [], []
+    H, W = inst.shape
     order = np.argsort(inst.ravel(), kind="stable"); sl = inst.ravel()[order]
+    rgbf = rgb.reshape(-1, 3)
     for k, i in enumerate(ids):
         a, b = np.searchsorted(sl, i), np.searchsorted(sl, i, side="right")
         if b <= a:
             continue
-        for j in rng.choice(order[a:b], min(n, b - a), replace=False):
-            y, x = divmod(int(j), inst.shape[1])
-            y0 = int(np.clip(y - PH, 0, max(0, inst.shape[0] - 2 * PH))); x0 = int(np.clip(x - PW, 0, max(0, inst.shape[1] - 2 * PW)))
-            patches.append(np.asarray(Image.fromarray(rgb[y0:y0 + 2 * PH, x0:x0 + 2 * PW]).resize((PW, PH), Image.BILINEAR))); owner.append(k)
+        pix_idx = order[a:b]
+        fill = np.median(rgbf[pix_idx], 0).astype(np.uint8)
+        for j in rng.choice(pix_idx, min(n, b - a), replace=False):
+            y, x = divmod(int(j), W)
+            y0 = int(np.clip(y - PH, 0, max(0, H - 2 * PH))); x0 = int(np.clip(x - PW, 0, max(0, W - 2 * PW)))
+            y1, x1 = min(H, y0 + 2 * PH), min(W, x0 + 2 * PW)
+            patch = rgb[y0:y1, x0:x1].copy()
+            outside = inst[y0:y1, x0:x1] != i
+            if outside.any():
+                patch[outside] = fill
+            patches.append(np.asarray(Image.fromarray(patch).resize((PW, PH), Image.BILINEAR))); owner.append(k)
     E = embed_images(enc, patches); owner = np.array(owner); out = np.zeros((len(ids), E.shape[1] if len(E) else 96), np.float32)
     for k in range(len(ids)):
         m = owner == k

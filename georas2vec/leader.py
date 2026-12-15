@@ -24,10 +24,10 @@ def trace(reg, wd, max_len=160, gap=6):
     """Renvoie la liste des extrémités (y, x, longueur) des traits partant de la boîte du mot."""
     prepare(reg)
     M, D, inst = reg["lead_mask"], reg["lead_dark"], reg["inst"]
-    N = inst.shape[0]
-    x0, y0, x1, y1 = int(max(wd.x0, 0)), int(max(wd.y0, 0)), int(min(wd.x1, N - 1)), int(min(wd.y1, N - 1))
+    H, W = inst.shape
+    x0, y0, x1, y1 = int(max(wd.x0, 0)), int(max(wd.y0, 0)), int(min(wd.x1, W - 1)), int(min(wd.y1, H - 1))
     P = 14
-    Y0, X0, Y1, X1 = max(y0 - P, 0), max(x0 - P, 0), min(y1 + P, N - 1), min(x1 + P, N - 1)
+    Y0, X0, Y1, X1 = max(y0 - P, 0), max(x0 - P, 0), min(y1 + P, H - 1), min(x1 + P, W - 1)
     sub = M[Y0:Y1 + 1, X0:X1 + 1].copy()
     # on enlève la boîte de texte (+1 px) : l'encre des lettres n'est pas un trait
     sub[max(y0 - 1 - Y0, 0):y1 + 2 - Y0, max(x0 - 1 - X0, 0):x1 + 2 - X0] = False
@@ -65,15 +65,15 @@ def trace(reg, wd, max_len=160, gap=6):
         while L < max_len:
             y += v[0]; x += v[1]; L += 1
             iy, ix = int(round(y)), int(round(x))
-            if not (0 <= iy < N and 0 <= ix < N):
+            if not (0 <= iy < H and 0 <= ix < W):
                 break
-            if D[max(iy - 1, 0):iy + 2, max(ix - 1, 0):ix + 2].any():
+            if D[max(iy - 1, 0):min(iy + 2, H), max(ix - 1, 0):min(ix + 2, W)].any():
                 miss = 0; ey, ex = y, x
             else:
                 miss += 1
                 if miss > gap:
                     break
         # pointe : on avance de 2 px au-delà de la fin (le trait se termine DANS le polygone visé)
-        ty, tx = int(np.clip(round(ey + 2 * v[0]), 0, N - 1)), int(np.clip(round(ex + 2 * v[1]), 0, N - 1))
+        ty, tx = int(np.clip(round(ey + 2 * v[0]), 0, H - 1)), int(np.clip(round(ex + 2 * v[1]), 0, W - 1))
         out.append((ty, tx, float(np.hypot(ty - py[a], tx - px[a]))))
     return out

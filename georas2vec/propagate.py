@@ -60,13 +60,15 @@ def features(P, F, anchor, exclude=None, min_area=40, chunk=1500, legend_feats=N
     return X
 
 
-def propagate(P, F, model, thr=None, legend_feats=None):
+def propagate(P, F, model, thr=None, legend_feats=None, clean=True):
     """P doit contenir code, source_nom, confiance, suggestions, aire, cy, cx. Les polygones non nommés (et ceux nommés
     seulement par la couleur de la légende, peu fiables sur scan) reçoivent le code propagé si p >= thr."""
     thr = model.get("thr", 0.8) if thr is None else thr
     P = P.copy()
     white = (F[:, 0] > WHITE_L) & (np.hypot(F[:, 1], F[:, 2]) < WHITE_C)   # papier / glace : jamais propagé
     anchor = np.where((P.source_nom.values == ANCHOR_SRC) & (P.code.values != "") & ~white, P.code.values, "")
+    if clean:
+        anchor, _ = clean_anchors(F, anchor)
     X = features(P, F, anchor, legend_feats=legend_feats if "d_leg1" in model["features"] else None)
     if not len(X):
         return P
