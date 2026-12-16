@@ -33,12 +33,17 @@ def load_model(path, device=None):
 
 
 @torch.no_grad()
-def _run(model, im):
+def _run_batch(model, ims):
     dev = next(model.parameters()).device
-    x = torch.from_numpy(np.ascontiguousarray(im).transpose(2, 0, 1).copy())[None].to(dev)
+    arr = np.stack([np.ascontiguousarray(im).transpose(2, 0, 1) for im in ims])
+    x = torch.from_numpy(arr).to(dev)
     with torch.autocast(dev.type, enabled=dev.type == "cuda"):
         out = model(x)
-    return torch.sigmoid(out.float())[0].cpu().numpy()
+    return torch.sigmoid(out.float()).cpu().numpy()
+
+
+def _run(model, im):
+    return _run_batch(model, [im])[0]
 
 
 def _tta(model, im, offsets):
@@ -47,27 +52,30 @@ def _tta(model, im, offsets):
     Y, X = np.mgrid[:H, :W]
     idx = {tuple(o): k for k, o in enumerate(offsets)}
     K = len(offsets)
+    flips = [(fy, fx) for fy in (0, 1) for fx in (0, 1)]
+    views = []
+    for fy, fx in flips:
+        v = im[::-1] if fy else im
+        v = v[:, ::-1] if fx else v
+        views.append(v)
+    outs = _run_batch(model, views)
     acc = 0
-    for fy in (0, 1):
-        for fx in (0, 1):
-            v = im[::-1] if fy else im
-            v = v[:, ::-1] if fx else v
-            o = _run(model, v)
-            A, pf = o[:K], o[K]
-            py, px = (H - 1 - Y) if fy else Y, (W - 1 - X) if fx else X
-            out = np.empty_like(o)
-            for k, (dy, dx) in enumerate(offsets):
-                t = (-dy if fy else dy, -dx if fx else dx)
-                if t in idx:
-                    out[k] = A[idx[t]][py, px]
-                else:
-                    out[k] = A[idx[(-t[0], -t[1])]][np.clip(py + t[0], 0, H - 1), np.clip(px + t[1], 0, W - 1)]
-            out[K] = pf[py, px]
-            acc = acc + out
+    for (fy, fx), o in zip(flips, outs):
+        A, pf = o[:K], o[K]
+        py, px = (H - 1 - Y) if fy else Y, (W - 1 - X) if fx else X
+        out = np.empty_like(o)
+        for k, (dy, dx) in enumerate(offsets):
+            t = (-dy if fy else dy, -dx if fx else dx)
+            if t in idx:
+                out[k] = A[idx[t]][py, px]
+            else:
+                out[k] = A[idx[(-t[0], -t[1])]][np.clip(py + t[0], 0, H - 1), np.clip(px + t[1], 0, W - 1)]
+        out[K] = pf[py, px]
+        acc = acc + out
     return acc / 4
 
 
-def infer(model, rgb, tile=512, stride=384, tta=False):
+def infer(model, rgb, tile=512, stride=384, tta=False, batch_size=None):
     """Fenêtres glissantes avec pondération de Hann -> affinités (K x H x W) + probabilité de faille."""
     H, W = rgb.shape[:2]
     ph, pw = max(tile - H, 0), max(tile - W, 0)
@@ -77,11 +85,25 @@ def infer(model, rgb, tile=512, stride=384, tta=False):
     acc = np.zeros((K + 1, Hp, Wp), np.float32); ws = np.zeros((Hp, Wp), np.float32)
     hw = np.maximum(np.outer(np.hanning(tile), np.hanning(tile)), 1e-3).astype(np.float32)
     pos = lambda n: sorted(set(list(range(0, n - tile + 1, stride)) + [n - tile]))
-    for y in pos(Hp):
-        for x in pos(Wp):
+    coords = [(y, x) for y in pos(Hp) for x in pos(Wp)]
+    if batch_size is None:
+        env_bs = os.environ.get("GEORAS2VEC_INFER_BATCH")
+        if env_bs:
+            batch_size = max(1, int(env_bs))
+        else:
+            dev = next(model.parameters()).device
+            batch_size = 8 if dev.type == "cuda" else 1
+    if tta or batch_size <= 1:
+        for y, x in coords:
             im = img[y:y + tile, x:x + tile]
             o = _tta(model, im, M.OFFSETS) if tta else _run(model, im)
             acc[:, y:y + tile, x:x + tile] += o * hw; ws[y:y + tile, x:x + tile] += hw
+    else:
+        for s in range(0, len(coords), batch_size):
+            chunk = coords[s:s + batch_size]
+            outs = _run_batch(model, [img[y:y + tile, x:x + tile] for y, x in chunk])
+            for (y, x), o in zip(chunk, outs):
+                acc[:, y:y + tile, x:x + tile] += o * hw; ws[y:y + tile, x:x + tile] += hw
     o = acc / ws
     return o[:K, :H, :W], o[K, :H, :W]
 
@@ -414,23 +436,136 @@ def add_swatch_feats(X, rgb, lab, ids, legend):
     return X
 
 
-def name_polygons(rgb, lab, words, legend, naming_pkl, flt=None, ranker_pkl="legend_ranker.pkl", sure=None, check=0.5):
+CALIB_LEGEND = os.environ.get("GEORAS2VEC_CALIB_LEGEND", "1") == "1"
+RESPLIT_CONFLICTS = os.environ.get("GEORAS2VEC_RESPLIT", "1") == "1"
+
+
+def calibrate_legend_feats(ids, feats, areas, codes, Fm, ch, min_anchors=5, min_score=0.85, min_area=200, max_shift=15.0):
+    """Corrige un décalage colorimétrique systématique (luminosité / teinte de scan) entre la planche de légende
+    et la carte, estimé de façon robuste par médiane sur les ancres OCR sûres."""
+    if not len(ch) or len(codes) == 0:
+        return Fm
+    pi = {int(p): k for k, p in enumerate(ids)}
+    ci = {c: j for j, c in enumerate(codes)}
+    by_code = {}
+    for (_, _), (_, p, c, s) in ch.items():
+        if s < min_score or p not in pi or c not in ci:
+            continue
+        k = pi[p]
+        if areas[k] < min_area:
+            continue
+        prev = by_code.get(c)
+        if prev is None or areas[k] > prev[0]:
+            by_code[c] = (areas[k], feats[k, :9] - Fm[ci[c], :9])
+    if len(by_code) < min_anchors:
+        return Fm
+    shift = np.clip(np.median([v[1] for v in by_code.values()], axis=0), -max_shift, max_shift)
+    out = Fm.copy()
+    out[:, :9] = out[:, :9] + shift
+    return out
+
+
+def resplit_conflicting_polygons(rgb, lab, words, D, min_score=0.85, min_dist_px=20.0, min_dE=8.0, min_size=None):
+    """Rétroaction sémantique OCR -> segmentation : si un polygone contient >= 2 étiquettes OCR sûres de codes
+    différents et de couleurs locales distinctes, le re-découpe par watershed sur le gradient Lab lissé."""
+    if not len(D) or not len(words):
+        return lab, False
+    from skimage.segmentation import watershed
+    min_size = MWS_MIN if min_size is None else min_size
+    H, W = lab.shape
+    high = D[D["s"] >= min_score]
+    if not len(high):
+        return lab, False
+    # regroupe par polygone les mots dont le centre tombe dans le polygone
+    by_poly = {}
+    for r in high.sort_values("s", ascending=False).drop_duplicates(["word", "poly"]).itertuples():
+        w = words.iloc[int(r.word)]
+        wy, wx = int(np.clip(round(w.cy), 0, H - 1)), int(np.clip(round(w.cx), 0, W - 1))
+        if int(lab[wy, wx]) == int(r.poly):
+            by_poly.setdefault(int(r.poly), []).append((str(r.code), wy, wx, float(r.s)))
+    conflicts = {p: v for p, v in by_poly.items() if len({x[0] for x in v}) >= 2}
+    if not conflicts:
+        return lab, False
+    lab_img = sk_rgb2lab(rgb)
+    out = lab.copy()
+    nxt = int(out.max()) + 1
+    changed = False
+    objs = ndi.find_objects(out)
+    for p, entries in conflicts.items():
+        if p <= 0 or p > len(objs) or objs[p - 1] is None:
+            continue
+        # garde la meilleure étiquette par code distinct, séparée d'au moins min_dist_px
+        seeds = []
+        for code, wy, wx, s in entries:
+            if any(sc == code for sc, _, _ in seeds):
+                continue
+            if all(np.hypot(wy - sy, wx - sx) >= min_dist_px for _, sy, sx in seeds):
+                seeds.append((code, wy, wx))
+        if len(seeds) < 2:
+            continue
+        sl = objs[p - 1]
+        y0, x0 = sl[0].start, sl[1].start
+        mask = out[sl] == p
+        Lsub = lab_img[sl]
+        # vérifie que les couleurs locales autour des graines diffèrent vraiment (évite de couper sur erreur OCR)
+        cols = []
+        for _, wy, wx in seeds:
+            ry, rx = wy - y0, wx - x0
+            win_m = mask[max(0, ry - 12):ry + 13, max(0, rx - 12):rx + 13]
+            win_L = Lsub[max(0, ry - 12):ry + 13, max(0, rx - 12):rx + 13]
+            px = win_L[win_m]
+            px = px[px[:, 0] > 35] if (px[:, 0] > 35).sum() >= 10 else px
+            cols.append(np.median(px, 0) if len(px) else np.zeros(3))
+        max_de = max(float(np.linalg.norm(cols[i] - cols[j])) for i in range(len(cols)) for j in range(i + 1, len(cols)))
+        if max_de < min_dE:
+            continue
+        # watershed sur le gradient couleur Lab lissé (ignore l'encre fine et les motifs)
+        smooth = ndi.gaussian_filter(Lsub, sigma=(2.0, 2.0, 0.0))
+        grad = sum(np.hypot(ndi.sobel(smooth[..., c], 0), ndi.sobel(smooth[..., c], 1)) for c in range(3))
+        markers = np.zeros(mask.shape, np.int32)
+        for k, (_, wy, wx) in enumerate(seeds, 1):
+            markers[wy - y0, wx - x0] = k
+        ws = watershed(grad, markers=markers, mask=mask)
+        counts = [int((ws == k).sum()) for k in range(1, len(seeds) + 1)]
+        if min(counts) < min_size:
+            continue
+        # remplace le polygone p par les sous-régions (la 1re garde l'id p)
+        sub_out = out[sl]
+        for k in range(2, len(seeds) + 1):
+            sub_out[ws == k] = nxt
+            nxt += 1
+        out[sl] = sub_out
+        changed = True
+    return out, changed
+
+
+def name_polygons(rgb, lab, words, legend, naming_pkl, flt=None, ranker_pkl="legend_ranker.pkl", sure=None, check=0.5,
+                  resplit=False, calibrate=None):
     """legend : DataFrame index=code, colonnes nom, age, lithologie, couleur_hex, feat (signature de la case).
     Retourne par polygone : code, source_nom, confiance, texte_lu, suggestions.
     source_nom : 'code lu sur la carte' / 'légende' (confiance >= sure), '… – à vérifier' (check <= confiance < sure), 'non identifiée'."""
     D, ch = ocr_candidates(rgb, lab, words, legend.index, naming_pkl, flt)
+    if resplit:
+        new_lab, did_split = resplit_conflicting_polygons(rgb, lab, words, D)
+        if did_split:
+            lab[:] = new_lab
+            D, ch = ocr_candidates(rgb, lab, words, legend.index, naming_pkl, flt)
     R = pickle.load(open(ranker_pkl, "rb"))
     sure = sure if sure is not None else R.get("sure", 0.8)
     labc = sk_rgb2lab(rgb).reshape(-1, 3)
     ids = np.unique(lab[lab > 0])
     order = np.argsort(lab.ravel(), kind="stable"); sl = lab.ravel()[order]
     starts = np.searchsorted(sl, ids); ends = np.searchsorted(sl, ids, side="right")
+    areas = ends - starts
     feats = np.stack([swatch_features(labc[order[a:b]]) for a, b in zip(starts, ends)])
     cents = ndi.center_of_mass(np.ones_like(lab), lab, ids)
     codes = np.array(legend.index); Fm = np.stack(legend.feat.values)
+    do_calib = CALIB_LEGEND if calibrate is None else calibrate
+    if do_calib:
+        Fm = calibrate_legend_feats(ids, feats, areas, codes, Fm, ch)
     if any(f in R["features"] for f in INK_FEATS):
         words = word_ink(rgb, words)
-    X = rank_pairs(ids, feats, ends - starts, cents, codes, Fm, D, ch, words, K=R.get("K", 12), lab=lab)
+    X = rank_pairs(ids, feats, areas, cents, codes, Fm, D, ch, words, K=R.get("K", 12), lab=lab)
     if "sw_sim" in R["features"]:
         X = add_swatch_feats(X, rgb, lab, ids, legend)
     X["p"] = R["model"].predict_proba(X[R["features"]])[:, 1]
@@ -643,27 +778,129 @@ def export_gpkg(path, P, F, legend, lang=None):
 
 
 BLOCK = int(os.environ.get("GEORAS2VEC_BLOCK", 2048))   # grandes cartes : découpage, lecture et nommage par blocs (mémoire)
+BLOCK_OV = int(os.environ.get("GEORAS2VEC_BLOCK_OVERLAP", 256))
 
 
-def analyse_blocks(rgb, model, legend, reader, naming_pkl, ranker_pkl, water_pkl, tta=False, log=print, B=None):
-    """Segmentation + OCR + nommage + eau, bloc par bloc ; étiquettes globales (la propagation et la fusion se font ensuite
-    sur TOUTE la carte, ce qui recolle les unités coupées par les bords de blocs)."""
+def _block_starts(total, size, overlap):
+    """Positions de départ des blocs couvrant [0, total) avec recouvrement >= overlap."""
+    if total <= size:
+        return [0]
+    step = max(size - overlap, 1)
+    pts = list(range(0, total - size + 1, step))
+    if pts[-1] + size < total:
+        pts.append(total - size)
+    return pts
+
+
+def _collect_seam_merges(prev_ids, cur_ids, same_mask, min_px=3, min_frac=0.5):
+    """Détecte les paires (id_bloc_voisin, id_bloc_courant) représentant une même unité coupée par une couture."""
+    valid = (prev_ids > 0) & (cur_ids > 0)
+    if not valid.any():
+        return []
+    u, v, s = prev_ids[valid], cur_ids[valid], same_mask[valid]
+    df = pd.DataFrame({"u": u, "v": v, "s": s.astype(np.int32)})
+    g = df.groupby(["u", "v"], sort=False)["s"].agg(["sum", "count"])
+    keep = g[(g["sum"] >= min_px) & (g["sum"] / g["count"] >= min_frac)]
+    return [(int(a), int(b)) for a, b in keep.index]
+
+
+def _merge_by_pairs(lab, N, pairs):
+    """Fusionne les polygones reliés par une liste de paires (Union-Find) et agrège leurs attributs N."""
+    if not pairs:
+        return lab, N
+    n = int(lab.max()) + 1
+    par = np.arange(n)
+    def find(a):
+        while par[a] != a:
+            par[a] = par[par[a]]; a = par[a]
+        return a
+    for x, y in pairs:
+        if 0 < x < n and 0 < y < n:
+            rx, ry = find(x), find(y)
+            if rx != ry:
+                par[max(rx, ry)] = min(rx, ry)
+    root = np.array([find(i) for i in range(n)], dtype=np.int32)
+    if (root == np.arange(n)).all():
+        return lab, N
+    lab = root[lab]
+    rank = {"code lu sur la carte": 0, "même couleur qu'une unité lue sur la carte": 1, "couleur de la légende": 2}
+    area = np.bincount(lab.ravel(), minlength=n)
+    M = N.copy()
+    valid_idx = M.index[(M.index > 0) & (M.index < n)]
+    M = M.loc[valid_idx]
+    M["root"] = root[M.index]
+    M["_r"] = M.source_nom.map(rank).fillna(9)
+    M["_c"] = M.confiance.fillna(0.0)
+    M["_a"] = area[M["root"].values]
+    M = M.sort_values(["root", "_r", "_c", "_a"], ascending=[True, True, False, False])
+    G = M.groupby("root").first()
+    G["texte_lu"] = M.groupby("root").texte_lu.apply(lambda s: ", ".join(dict.fromkeys(t for t in s.fillna("") if t)))
+    G["confiance"] = M.groupby("root").confiance.max()
+    return lab, G.drop(columns=["_r", "_c", "_a"])
+
+
+def analyse_blocks(rgb, model, legend, reader, naming_pkl, ranker_pkl, water_pkl, tta=False, log=print, B=None, overlap=None):
+    """Segmentation + OCR + nommage + eau, bloc par bloc avec recouvrement ; les unités traversant une couture
+    sont recollées par consensus de recouvrement et la carte de failles est fondue sans discontinuité."""
     B = B or BLOCK; H, W = rgb.shape[:2]; t = time.time()
-    lab = np.zeros((H, W), np.int32); pf = np.zeros((H, W), np.float32); Ns = []; off = 0
+    ov = BLOCK_OV if overlap is None else overlap
+    ov = 0 if (H <= B and W <= B) else max(0, min(int(ov), B // 2))
+    ov -= ov % 2
+    ys = _block_starts(H, B, ov)
+    xs = _block_starts(W, B, ov)
+    lab = np.zeros((H, W), np.int32)
+    pf_acc = np.zeros((H, W), np.float32); pf_w = np.zeros((H, W), np.float32)
+    Ns = []; seam_merges = []; off = 0
     allow = code_alphabet(legend.index) if OCR_ALLOW else None
-    for y in range(0, H, B):
-        for x in range(0, W, B):
-            sub = np.ascontiguousarray(rgb[y:y + B, x:x + B])
+    for iy, y0 in enumerate(ys):
+        y1 = min(y0 + B, H)
+        cy0 = 0 if iy == 0 else (ys[iy - 1] + B + y0) // 2
+        cy1 = H if iy == len(ys) - 1 else (y0 + B + ys[iy + 1]) // 2
+        for ix, x0 in enumerate(xs):
+            x1 = min(x0 + B, W)
+            cx0 = 0 if ix == 0 else (xs[ix - 1] + B + x0) // 2
+            cx1 = W if ix == len(xs) - 1 else (x0 + B + xs[ix + 1]) // 2
+            sub = np.ascontiguousarray(rgb[y0:y1, x0:x1])
             l, p = segment(model, sub, tta=tta)
             words = read_text(sub, reader, allow=allow)
             if CODE_READER is not None and "code_lu" not in words:
                 words = reread_codes(sub, words)
-            N = name_polygons(sub, l, words, legend, naming_pkl, flt=(p > 0.5).astype(np.uint8), ranker_pkl=ranker_pkl)
+            N = name_polygons(sub, l, words, legend, naming_pkl, flt=(p > 0.5).astype(np.uint8),
+                              ranker_pkl=ranker_pkl, resplit=RESPLIT_CONFLICTS)
             N = mark_water(sub, l, words, N, water_pkl)
-            l = np.where(l > 0, l + off, 0).astype(np.int32); N.index = N.index + off
-            lab[y:y + B, x:x + B] = l; pf[y:y + B, x:x + B] = p; Ns.append(N); off = max(off, int(l.max()))
-            log(f"bloc ({y}, {x}) : {len(N)} polygones, {len(words)} textes ({time.time() - t:.0f} s)")
-    return lab, pf, pd.concat(Ns)
+            lg = np.where(l > 0, l + off, 0).astype(np.int32)
+            N.index = N.index + off
+            # détection des coutures (polygones continus à travers le bord de recouvrement)
+            ly0, ly1, lx0, lx1 = cy0 - y0, cy1 - y0, cx0 - x0, cx1 - x0
+            if iy > 0 and ly0 > 0:
+                seam_merges += _collect_seam_merges(
+                    lab[cy0 - 1, cx0:cx1], lg[ly0, lx0:lx1], l[ly0 - 1, lx0:lx1] == l[ly0, lx0:lx1]
+                )
+            if ix > 0 and lx0 > 0:
+                seam_merges += _collect_seam_merges(
+                    lab[cy0:cy1, cx0 - 1], lg[ly0:ly1, lx0], l[ly0:ly1, lx0 - 1] == l[ly0:ly1, lx0]
+                )
+            core = lg[ly0:ly1, lx0:lx1]
+            lab[cy0:cy1, cx0:cx1] = core
+            # fondu linéaire des probabilités de failles sur la zone de recouvrement
+            bh, bw = y1 - y0, x1 - x0
+            wy = np.ones(bh, np.float32); wx = np.ones(bw, np.float32)
+            if ov > 0:
+                ramp = np.linspace(1e-3, 1.0, ov, dtype=np.float32)
+                if iy > 0: wy[:ov] = np.minimum(wy[:ov], ramp)
+                if iy < len(ys) - 1: wy[-ov:] = np.minimum(wy[-ov:], ramp[::-1])
+                if ix > 0: wx[:ov] = np.minimum(wx[:ov], ramp)
+                if ix < len(xs) - 1: wx[-ov:] = np.minimum(wx[-ov:], ramp[::-1])
+            w2 = wy[:, None] * wx[None, :]
+            pf_acc[y0:y1, x0:x1] += p * w2; pf_w[y0:y1, x0:x1] += w2
+            keep_ids = np.unique(core[core > 0])
+            Ns.append(N.loc[N.index.isin(keep_ids)])
+            off = max(off, int(lg.max()))
+            log(f"bloc ({y0}, {x0}) : {len(keep_ids)} polygones, {len(words)} textes ({time.time() - t:.0f} s)")
+    pf = pf_acc / np.maximum(pf_w, 1e-6)
+    N_all = pd.concat(Ns) if Ns else pd.DataFrame(columns=["code", "source_nom", "confiance", "texte_lu", "suggestions"])
+    lab, N_all = _merge_by_pairs(lab, N_all, seam_merges)
+    return lab, pf, N_all
 
 
 def finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang=None):
@@ -708,7 +945,8 @@ def run(rgb, transform, crs, model, legend, reader, naming_pkl, out_gpkg, tta=Fa
     N = propagate_codes(rgb, lab, N, prop_pkl, legend); log(f"propagation par la couleur ({time.time() - t:.0f} s)")
     LAST.update(N_prop=N.copy())
     lab, N = merge_same_code(lab, N)
-    lab, N = merge_slivers(lab, N)
+    lab, N = absorb_slivers(rgb, lab, N, max_px=SLIVER_PX, max_dist=25.0)
+    lab, N = merge_slivers(lab, N, max_px=40)
     LAST.update(lab1=lab, N1=N.copy())
     P, F = finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang)
     log(f"export : {out_gpkg} | {len(P)} unités, {len(F)} failles ({time.time() - t:.0f} s)")

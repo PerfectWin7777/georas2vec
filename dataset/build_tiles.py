@@ -846,15 +846,21 @@ def synth_tile(src, bs, split, rng, max_tries=60, overrides=None, layers=False):
             continue
         U, win = raster_units(src, x0, y1, px / SS, R)
         U = generalize(U, SS)
-        land = (U > 0).mean()
+        U_ds = U[SS // 2::SS, SS // 2::SS]
+        Uf = generalize(U_ds, 1)   # le sous-échantillonnage peut couper des isthmes fins -> on aligne U avant le rendu
+        diff = U_ds != Uf
+        if diff.any():
+            diff_hi = np.repeat(np.repeat(diff, SS, axis=0), SS, axis=1)
+            Uf_hi = np.repeat(np.repeat(Uf, SS, axis=0), SS, axis=1)
+            U = np.where(diff_hi, Uf_hi, U)
+        land = (Uf > 0).mean()
         if land < src.min_land:
             continue
-        nu = len(np.unique(U[U > 0]))
+        nu = len(np.unique(Uf[Uf > 0]))
         if nu < 2 or (nu < 4 and rng.random() < 0.6):
             continue
         lines = fault_lines_px(src, win, x0, y1, px / SS)
         rgb, ed = render_map(src, U, lines, rng, px, overrides, layers)
-        Uf = generalize(U[SS // 2::SS, SS // 2::SS], 1)   # le sous-échantillonnage peut couper des isthmes fins
         inst = instances(Uf)
         flt = faults_gt(lines, 1 / SS)
         texts = ed.pop("_texts", [])

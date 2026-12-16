@@ -1,10 +1,10 @@
-"""Tests de non-régression pour les bugs critiques corrigés suite à l'audit v0.8.
+"""Tests de non-régression pour les correctifs et améliorations Phase 0 (v0.8+).
 
-Exécutable avec Python seul (syntaxe, AST, intégrité des rapports, logique regex) et exécute
-les tests numériques complets (blocs non carrés, masquage) dès que numpy/scipy sont installés.
+Exécutable avec Python seul (syntaxe, AST, invariants de tuilage, regex, intégrité CI/docs) et exécute
+les tests numériques complets (blocs non carrés, calibration couleur, re-split OCR, couture de blocs)
+dès que numpy/scipy/scikit-image/pandas sont installés (ex. dans GitHub Actions CI).
 """
 import ast
-import difflib
 import glob
 import os
 import py_compile
@@ -20,6 +20,18 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 def _read(rel):
     with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
         return fh.read()
+
+
+def _extract_pure_func(rel, name):
+    """Extrait et compile une fonction pure Python sans importer les dépendances lourdes du module."""
+    tree = ast.parse(_read(rel))
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            mod = ast.Module(body=[node], type_ignores=[])
+            ns = {}
+            exec(compile(mod, rel, "exec"), ns)
+            return ns[name]
+    raise AssertionError(f"Function {name} not found in {rel}")
 
 
 class TestSyntaxAndStructure(unittest.TestCase):
@@ -49,11 +61,13 @@ class TestSyntaxAndStructure(unittest.TestCase):
         self.assertIn('legend["y0"] = legend["y0"] + oy', src)
         self.assertNotIn("PL.read_text = lambda", src, "vectorize.py should not monkey-patch PL.read_text")
 
-    def test_build_tiles_edt_and_roll_fixes(self):
+    def test_build_tiles_edt_roll_and_prerender_consistency(self):
         src = _read("dataset/build_tiles.py")
         self.assertNotIn("np.roll(land", src)
         self.assertNotIn("ndi.distance_transform_edt(inst > 0)", src)
         self.assertIn("ndi.distance_transform_edt((inst > 0) & ~bd)", src)
+        synth_src = src[src.index("def synth_tile"):]
+        self.assertLess(synth_src.index("Uf = generalize(U_ds, 1)"), synth_src.index("render_map(src, U,"))
 
     def test_swatch_match_no_import_thread_side_effect(self):
         tree = ast.parse(_read("georas2vec/swatch_match.py"))
@@ -65,13 +79,42 @@ class TestSyntaxAndStructure(unittest.TestCase):
     def test_requirements_includes_pillow(self):
         self.assertIn("pillow", _read("requirements.txt").lower())
 
-    def test_pipeline_fault_translations_and_native_reread(self):
+    def test_pipeline_phase0_features_present(self):
         src = _read("georas2vec/pipeline.py")
-        self.assertIn('"length_km"', src)
-        self.assertIn('"undetermined"', src)
-        self.assertIn("words = reread_codes(sub, words)", src)
-        self.assertIn("def _geom_areas_km2(", src)
-        self.assertIn("def _geom_lengths_km(", src)
+        for marker in (
+            "def _run_batch(",
+            "def calibrate_legend_feats(",
+            "def resplit_conflicting_polygons(",
+            "def _block_starts(",
+            "def _collect_seam_merges(",
+            "def _merge_by_pairs(",
+            "absorb_slivers(rgb, lab, N",
+            '"length_km"',
+            '"undetermined"',
+            "words = reread_codes(sub, words)",
+            "def _geom_areas_km2(",
+            "def _geom_lengths_km(",
+        ):
+            self.assertIn(marker, src, f"Missing Phase 0 feature marker: {marker}")
+
+    def test_block_starts_invariants(self):
+        block_starts = _extract_pure_func("georas2vec/pipeline.py", "_block_starts")
+        for total, size, ov in (
+            (512, 2048, 256),
+            (2048, 2048, 256),
+            (2100, 2048, 256),
+            (4096, 2048, 256),
+            (7000, 2048, 256),
+            (2500, 1024, 128),
+        ):
+            pts = block_starts(total, size, ov)
+            self.assertEqual(pts[0], 0)
+            self.assertGreaterEqual(pts[-1] + size, total)
+            if total > size:
+                self.assertEqual(pts[-1] + size, total)
+            for a, b in zip(pts, pts[1:]):
+                self.assertGreater(b, a)
+                self.assertGreaterEqual((a + size) - b, ov, f"Overlap < {ov} for {(total, size, ov)}: {pts}")
 
     def test_naming_regex_accepts_international_codes(self):
         src = _read("georas2vec/naming_model.py")
@@ -82,7 +125,7 @@ class TestSyntaxAndStructure(unittest.TestCase):
             cleaned = re.sub(pat, "", sample)
             self.assertEqual(cleaned, sample, f"Character unexpectedly stripped from {sample!r}")
 
-    def test_audit_docs_present_without_local_vm_links(self):
+    def test_audit_docs_and_ci_present(self):
         audit_dir = os.path.join(ROOT, "docs", "audit")
         mds = sorted(glob.glob(os.path.join(audit_dir, "0[1-5]_*.md")))
         self.assertEqual(len(mds), 5)
@@ -90,6 +133,7 @@ class TestSyntaxAndStructure(unittest.TestCase):
             with open(f, encoding="utf-8") as fh:
                 txt = fh.read()
             self.assertNotIn("file:///home/antigravity", txt, f"Found local VM link in {f}")
+        self.assertTrue(os.path.exists(os.path.join(ROOT, ".github", "workflows", "ci.yml")))
 
 
 class TestRuntimeWhenDepsAvailable(unittest.TestCase):
@@ -133,6 +177,75 @@ class TestRuntimeWhenDepsAvailable(unittest.TestCase):
         rows2 = NM.candidates(reg2, w2)
         self.assertEqual(len(rows2), 1)
         self.assertEqual(rows2[0]["poly"], 1)
+
+    def test_calibration_resplit_and_seam_stitching_runtime(self):
+        try:
+            import numpy as np
+            import pandas as pd
+            from scipy import ndimage as ndi
+            from skimage.color import rgb2lab as sk_rgb2lab
+        except ImportError:
+            self.skipTest("numpy/pandas/scipy/skimage not installed in this environment")
+
+        # Execute the pure-numpy helpers extracted from pipeline.py (avoids requiring torch/rasterio in lightweight CI)
+        tree = ast.parse(_read("georas2vec/pipeline.py"))
+        needed = {"calibrate_legend_feats", "resplit_conflicting_polygons", "_collect_seam_merges", "_merge_by_pairs"}
+        ns = {"np": np, "pd": pd, "ndi": ndi, "sk_rgb2lab": sk_rgb2lab, "MWS_MIN": 20}
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in needed:
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "pipeline.py", "exec"), ns)
+
+        # 1. Colorimetric calibration recovers a systematic +6 L* / -3 a* / +4 b* scan shift
+        codes = np.array([f"U{i}" for i in range(6)])
+        Fm = np.tile(np.array([50.0, 10.0, -5.0, 55.0, 10.0, -5.0, 45.0, 10.0, -5.0, 1.0, 1.0, 1.0]), (6, 1))
+        shift = np.array([6.0, -3.0, 4.0] * 3)
+        feats = Fm.copy()
+        feats[:, :9] += shift
+        ids = np.arange(1, 7)
+        areas = np.full(6, 500)
+        ch = {(0, i): ("carte", i + 1, f"U{i}", 0.95) for i in range(6)}
+        Fm_cal = ns["calibrate_legend_feats"](ids, feats, areas, codes, Fm, ch)
+        self.assertTrue(np.allclose(Fm_cal[:, :9], feats[:, :9], atol=1e-5))
+        self.assertTrue(np.allclose(Fm_cal[:, 9:], Fm[:, 9:], atol=1e-5))
+
+        # 2. Semantic OCR-guided re-split separates a merged 2-colour polygon along its colour boundary
+        rgb = np.zeros((100, 100, 3), dtype=np.uint8)
+        rgb[:, :50] = (230, 80, 80)   # red left half
+        rgb[:, 50:] = (80, 190, 90)   # green right half
+        lab = np.ones((100, 100), dtype=np.int32)
+        words = pd.DataFrame([
+            dict(text="K", cy=50.0, cx=20.0),
+            dict(text="J", cy=50.0, cx=80.0),
+        ])
+        D = pd.DataFrame([
+            dict(word=0, poly=1, code="K", s=0.95),
+            dict(word=1, poly=1, code="J", s=0.95),
+        ])
+        split_lab, changed = ns["resplit_conflicting_polygons"](rgb, lab, words, D)
+        self.assertTrue(changed)
+        self.assertEqual(len(np.unique(split_lab)), 2)
+        self.assertNotEqual(int(split_lab[50, 20]), int(split_lab[50, 80]))
+
+        # 3. Seam stitching merges polygons across a block boundary when overlap agrees, keeps separate otherwise
+        prev_row = np.array([1, 1, 1, 1, 1, 2, 2, 2, 2, 2], dtype=np.int32)
+        cur_row = np.array([3, 3, 3, 3, 3, 4, 4, 4, 4, 4], dtype=np.int32)
+        same_mask = np.array([True, True, True, True, True, False, False, False, False, False])
+        pairs = ns["_collect_seam_merges"](prev_row, cur_row, same_mask)
+        self.assertEqual(pairs, [(1, 3)])
+        lab_full = np.array([[1, 1, 2, 2], [3, 3, 4, 4]], dtype=np.int32)
+        N_df = pd.DataFrame(
+            [
+                dict(code="", source_nom="non identifiée", confiance=0.2, texte_lu="", suggestions=""),
+                dict(code="", source_nom="non identifiée", confiance=0.2, texte_lu="", suggestions=""),
+                dict(code="K", source_nom="code lu sur la carte", confiance=0.95, texte_lu="K", suggestions="K (95%)"),
+                dict(code="J", source_nom="code lu sur la carte", confiance=0.90, texte_lu="J", suggestions="J (90%)"),
+            ],
+            index=[1, 2, 3, 4],
+        )
+        m_lab, m_N = ns["_merge_by_pairs"](lab_full, N_df, pairs)
+        self.assertEqual(int(m_lab[0, 0]), int(m_lab[1, 0]))
+        self.assertNotEqual(int(m_lab[0, 2]), int(m_lab[1, 2]))
+        self.assertEqual(m_N.loc[int(m_lab[0, 0]), "code"], "K")
 
 
 if __name__ == "__main__":
