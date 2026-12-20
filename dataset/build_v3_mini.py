@@ -381,9 +381,80 @@ def _gen_synth_batch(src, bs, split, n_tiles, seed_offset, source_label, workers
     return recs
 
 
+def _hf_row_to_v3_record(row, split):
+    im_b = row["image"]["bytes"] if isinstance(row["image"], dict) and "bytes" in row["image"] else row["image"]
+    in_b = row["instances"]["bytes"] if isinstance(row["instances"], dict) and "bytes" in row["instances"] else row["instances"]
+    fl_b = row["faults"]["bytes"] if isinstance(row["faults"], dict) and "bytes" in row["faults"] else row["faults"]
+    rgb = np.asarray(Image.open(io.BytesIO(im_b)).convert("RGB"))
+    inst = np.asarray(Image.open(io.BytesIO(in_b))).astype(np.int32)
+    flt = (np.asarray(Image.open(io.BytesIO(fl_b))) > 0).astype(np.uint8)
+    src = str(row["source"])
+    has_flt = src not in B3.NO_FAULT_SOURCES
+    ink7 = A3.derive_multilabel_ink(rgb, inst, flt, topo_mask=None)
+    tid = str(row["id"])
+    raw_bounds = row.get("bounds", [0.0, 0.0, 0.0, 0.0])
+    if isinstance(raw_bounds, str):
+        try:
+            raw_bounds = json.loads(raw_bounds)
+        except Exception:
+            raw_bounds = [0.0, 0.0, 0.0, 0.0]
+    return B3.make_v3_record(
+        tid=tid,
+        source=src,
+        continent=str(row["continent"]),
+        kind=str(row["kind"]),
+        split=split,
+        crs=str(row.get("crs", "")),
+        tile_dict=dict(
+            rgb=rgb,
+            inst=inst,
+            flt=flt,
+            plate=None,
+            ink_bm=B3.pack_ink_bitmask(ink7),
+            regime="real_gmna" if row["kind"] == "real" else "hf_v2_anchor",
+            has_fault_gt=has_flt,
+            meta=dict(
+                px_size_m=float(row.get("px_size_m", 0.0)),
+                bounds=list(raw_bounds) if raw_bounds is not None else [0.0, 0.0, 0.0, 0.0],
+                edition={"base_id": tid, "from_hf_v2": True},
+            ),
+        ),
+    )
+
+
 def fetch_hf_multicontinent(split, target_counts, out_dir):
-    """Télécharge un échantillon stratifié (respectant le split officiel) depuis `datasets-server.huggingface.co`."""
+    """Télécharge un échantillon stratifié (respectant le split officiel) depuis HF Parquet rapide ou `datasets-server`."""
     from concurrent.futures import ThreadPoolExecutor
+
+    if os.environ.get("HF_FAST_PARQUET") == "1":
+        try:
+            import pyarrow.parquet as pq
+            from huggingface_hub import snapshot_download
+
+            snap_dir = snapshot_download(
+                "PerfectWin/georas2vec",
+                repo_type="dataset",
+                allow_patterns=[f"{split}-*.parquet", "index.csv"],
+                token=os.environ.get("HF_TOKEN") or None,
+            )
+            shards = sorted(Path(snap_dir).glob(f"{split}-*.parquet"))
+            if shards:
+                rng = np.random.default_rng(B3.CANONICAL_SEED + (0 if split == "train" else 1 if split == "validation" else 2))
+                all_rows = []
+                for sp in shards:
+                    all_rows.extend(pq.read_table(sp).to_pylist())
+                picked = []
+                for (src_name, kind_name), n_want in target_counts.items():
+                    pool = [r for r in all_rows if str(r["source"]) == src_name and str(r["kind"]) == kind_name]
+                    if not pool:
+                        continue
+                    idxs = rng.choice(len(pool), size=min(n_want, len(pool)), replace=False)
+                    picked.extend(pool[int(i)] for i in sorted(idxs))
+                recs = [_hf_row_to_v3_record(r, split) for r in picked]
+                print(f"  [HF FAST PARQUET] {split}: {len(recs)} tuiles lues depuis {len(shards)} shards", flush=True)
+                return recs
+        except Exception as e:
+            print(f"  [HF FAST PARQUET fallback -> datasets-server]: {e}", flush=True)
 
     base = "https://datasets-server.huggingface.co/rows?dataset=PerfectWin%2Fgeoras2vec&config=default"
     idx_cache = Path(out_dir).parent / "hf_index_v2.csv"
