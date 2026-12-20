@@ -4,70 +4,38 @@ Sécurité :
   - Lit `RUNPOD_API_KEY` et `HF_TOKEN` depuis l'environnement sans JAMAIS les afficher.
   - Les transmet uniquement via le champ chiffré `env` de RunPod.
   - `volumeInGb=0` (aucun coût de stockage résiduel après suppression automatique).
-  - Coupe-circuit strict intégré (`MAX_RUNTIME_SEC=8100`, soit 2h15 max ≈ 0,36–0,50 $).
+  - Coupe-circuit strict intégré (`MAX_RUNTIME_SEC=7200`, soit 2h00 max).
+  - Évite l'hôte Community `NVIDIA RTX A4500` instable en priorisant Secure Cloud / RTX 4090.
 """
 import argparse
-import base64
 import json
 import os
 import sys
 import urllib.request
 
 GPU_CANDIDATES = [
-    ("NVIDIA RTX A5000", "COMMUNITY", 0.16),
-    ("NVIDIA RTX A4500", "COMMUNITY", 0.19),
-    ("NVIDIA RTX 4000 Ada Generation", "COMMUNITY", 0.20),
-    ("NVIDIA GeForce RTX 3090", "COMMUNITY", 0.22),
+    ("NVIDIA RTX A4500", "SECURE", 0.25),
     ("NVIDIA RTX A5000", "SECURE", 0.27),
+    ("NVIDIA RTX 4000 Ada Generation", "SECURE", 0.28),
+    ("NVIDIA GeForce RTX 4090", "COMMUNITY", 0.34),
+    ("NVIDIA A40", "COMMUNITY", 0.35),
 ]
 
 PRIMARY_IMAGE = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
 PRIMARY_CUDA_VERSIONS = ["12.4", "12.5", "12.6", "12.7", "12.8"]
+PRIMARY_DOCKER_ARGS = (
+    'bash -c "mkdir -p /workspace && rm -rf /workspace/georas2vec '
+    '&& git clone --depth 1 https://github.com/PerfectWin7777/georas2vec.git /workspace/georas2vec '
+    '&& bash /workspace/georas2vec/scripts/runpod_proof_v21.sh"'
+)
+
 FALLBACK_IMAGE = "pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime"
-
-BOOT_SCRIPT = r"""#!/usr/bin/env bash
-set -euo pipefail
-
-terminate_on_err() {
-  local rc=$?
-  echo "[BOOT-ERR] rc=${rc} — attempting podTerminate" >&2
-  python3 - <<'PY' || true
-import json, os, time, urllib.request
-key = os.environ.get("RUNPOD_API_KEY", "")
-pid = os.environ.get("RUNPOD_POD_ID", "")
-if not key or not pid:
-    raise SystemExit(0)
-body = json.dumps({
-    "query": "mutation($id: String!) { podTerminate(input: {podId: $id}) }",
-    "variables": {"id": pid},
-}).encode("utf-8")
-for attempt in range(1, 4):
-    req = urllib.request.Request(
-        "https://api.runpod.io/graphql",
-        data=body,
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}", "User-Agent": "Mozilla/5.0"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            if r.status == 200:
-                break
-    except Exception:
-        pass
-    time.sleep(2)
-PY
-  exit "$rc"
-}
-trap terminate_on_err ERR
-
-mkdir -p /workspace
-if ! command -v git >/dev/null 2>&1; then
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq && apt-get install -y -qq git ca-certificates
-fi
-rm -rf /workspace/georas2vec
-git clone --depth 1 https://github.com/PerfectWin7777/georas2vec.git /workspace/georas2vec
-exec bash /workspace/georas2vec/scripts/runpod_proof_v21.sh
-"""
+FALLBACK_DOCKER_ARGS = (
+    'bash -c "apt-get update -qq && apt-get install -y -qq git ca-certificates '
+    '&& mkdir -p /workspace && rm -rf /workspace/georas2vec '
+    '&& git clone --depth 1 https://github.com/PerfectWin7777/georas2vec.git /workspace/georas2vec '
+    '&& bash /workspace/georas2vec/scripts/runpod_proof_v21.sh"'
+)
 
 MUTATION = """
 mutation($input: PodFindAndDeployOnDemandInput!) {
@@ -76,13 +44,13 @@ mutation($input: PodFindAndDeployOnDemandInput!) {
     name
     desiredStatus
     costPerHr
-    machine { gpuDisplayName }
+    machine { gpuDisplayName podHostId }
   }
 }
 """
 
 
-def try_deploy(rp_key, env_list, docker_args, image_name, allowed_cuda):
+def try_deploy(rp_key, env_list, image_name, allowed_cuda, docker_args):
     errors = []
     for gpu_id, cloud_type, est_price in GPU_CANDIDATES:
         inp = {
@@ -124,16 +92,18 @@ def try_deploy(rp_key, env_list, docker_args, image_name, allowed_cuda):
         pod = (resp.get("data") or {}).get("podFindAndDeployOnDemand")
         if pod and pod.get("id"):
             cost = float(pod.get("costPerHr") or est_price)
+            machine = pod.get("machine") or {}
             return {
                 "pod_id": pod["id"],
                 "name": pod["name"],
                 "status": pod["desiredStatus"],
                 "gpu_type": gpu_id,
                 "cloud_type": cloud_type,
+                "host_id": machine.get("podHostId"),
                 "image": image_name,
                 "allowed_cuda": allowed_cuda,
                 "cost_per_hr": cost,
-                "max_cap_2h15_usd": round(cost * 2.25, 2),
+                "max_cap_2h00_usd": round(cost * 2.0, 2),
                 "console_url": "https://www.runpod.io/console/pods",
             }, errors
 
@@ -146,7 +116,7 @@ def main():
     parser.add_argument(
         "--image",
         choices=["auto", "primary", "fallback"],
-        default="auto",
+        default="primary",
         help="Image profile: primary (runpod CUDA 12.4), fallback (pytorch CUDA 12.1), or auto.",
     )
     args = parser.parse_args()
@@ -156,24 +126,21 @@ def main():
     if not rp_key or not hf_tok:
         raise SystemExit("RUNPOD_API_KEY and HF_TOKEN must be set in environment.")
 
-    boot_b64 = base64.b64encode(BOOT_SCRIPT.encode("utf-8")).decode("ascii")
-    docker_args = 'bash -c "echo $BOOT_B64 | base64 -d > /tmp/boot.sh && bash /tmp/boot.sh"'
     env_list = [
         {"key": "HF_TOKEN", "value": hf_tok},
         {"key": "RUNPOD_API_KEY", "value": rp_key},
-        {"key": "MAX_RUNTIME_SEC", "value": "8100"},
-        {"key": "BOOT_B64", "value": boot_b64},
+        {"key": "MAX_RUNTIME_SEC", "value": "7200"},
     ]
 
     profiles = []
     if args.image in ("auto", "primary"):
-        profiles.append((PRIMARY_IMAGE, PRIMARY_CUDA_VERSIONS))
+        profiles.append((PRIMARY_IMAGE, PRIMARY_CUDA_VERSIONS, PRIMARY_DOCKER_ARGS))
     if args.image in ("auto", "fallback"):
-        profiles.append((FALLBACK_IMAGE, None))
+        profiles.append((FALLBACK_IMAGE, None, FALLBACK_DOCKER_ARGS))
 
     all_errors = []
-    for img, cuda_vers in profiles:
-        result, errs = try_deploy(rp_key, env_list, docker_args, img, cuda_vers)
+    for img, cuda_vers, dargs in profiles:
+        result, errs = try_deploy(rp_key, env_list, img, cuda_vers, dargs)
         all_errors.extend(errs)
         if result:
             print(json.dumps(result, indent=2))
