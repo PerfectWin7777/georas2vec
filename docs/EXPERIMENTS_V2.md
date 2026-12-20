@@ -179,4 +179,46 @@ Exécution bout-en-bout du constructeur [`dataset/build_v3.py`](../dataset/build
 
 **Prochaine étape (en attente de validation explicite utilisateur)** : générer le mini-dataset v3 (`~4 000` tuiles, `~1,7 Go` sur Hugging Face, dont BRGM-50k recalé + 6 régimes difficiles), puis lancer le test de preuve GPU sur RunPod (`~0,50 $` sur les `4,55 $` disponibles) **uniquement après feu vert**.
 
+---
 
+## 7. Construction & contrôle qualité du Mini-Dataset v3 complet (`3 398` tuiles, `1,62 Go`) — 2026-12-20
+
+Exécution complète et résumable de [`dataset/build_v3_mini.py`](../dataset/build_v3_mini.py) sur CPU (0 \$ GPU, 0 octet Cloudflare R2) dans `/home/antigravity/georas_work/georas2vec_v3_mini/` :
+
+### 7.1 Répartition par split
+
+| Split | Tuiles | Échelle (`m/px`) | Médiane inst. | % tuiles avec failles | Shards Parquet Zstd |
+|---|---:|---|---:|---:|---:|
+| `train` | **2 696** | `4,00 – 438,31` | `44,0` | `77,9 %` | `6` (`train-00000..00005.parquet`) |
+| `validation` | **335** | `4,02 – 423,04` | `41,0` | `74,6 %` | `1` (`validation-00000.parquet`) |
+| `test` *(gelé)* | **367** | `4,20 – 423,04` | `39,0` | `62,9 %` | `1` (`test-00000.parquet`) |
+| **Total** | **3 398** | **`4,00 – 438,31`** | — | — | **`8` (`1 654,98 Mo` = `1,616 Go`)** |
+
+### 7.2 Répartition par source (12 sources, 4 continents)
+
+| Source | Type | Continent | Train | Val | Test | Total | `px_size_m` | Méd. inst. | `has_fault_gt` | % pixels failles > 0 |
+|---|---|---|---:|---:|---:|---:|---|---:|---:|---:|
+| `BRGM-50k` | réel (WMS) | Europe | 496 | 48 | 80 | **624** | `4,20` | `13,0` | `100 %` | `59,1 %` |
+| `BRGM-50k-synth` | synth. | Europe | 800 | 100 | 100 | **1 000** | `4,00 – 24,00` | `54,0` | `100 %` | `82,0 %` |
+| `GMNA` | réel (HF) | Amérique N. | 220 | 30 | 30 | **280** | `423,01 – 423,04` | `18,5` | `100 %` | `51,4 %` |
+| `USGS-NV` | synth. | Amérique N. | 200 | 25 | 25 | **250** | `35,84 – 263,40` | `138,0` | `100 %` | `100,0 %` |
+| `USGS-CA` | synth. | Amérique N. | 160 | 20 | 20 | **200** | `35,09 – 261,41` | `59,5` | `100 %` | `95,5 %` |
+| `USGS-CO` | synth. | Amérique N. | 160 | 20 | 20 | **200** | `35,36 – 256,61` | `54,0` | `100 %` | `74,0 %` |
+| `USGS-AZ` | synth. | Amérique N. | 160 | 20 | 20 | **200** | `35,14 – 262,87` | `38,0` | `100 %` | `83,0 %` |
+| `USGS-ID` | synth. | Amérique N. | 160 | 20 | 20 | **200** | `35,05 – 263,25` | `57,5` | `100 %` | `97,5 %` |
+| `USGS-UT` | synth. | Amérique N. | 160 | 20 | 20 | **200** | `35,06 – 263,31` | `112,5` | `100 %` | `97,5 %` |
+| `GA-Australia` | synth. (HF) | Océanie | 80 | 12 | 12 | **104** | `100,83 – 438,31` | `165,5` | `100 %` | `100,0 %` |
+| `GEO-LiM` | synth. (HF) | Europe | 50 | 10 | 10 | **70** | `93,86 – 404,42` | `101,5` | **`0 %`** | `0,0 %` |
+| `UNESCO-Ethiopia` | synth. (HF) | Afrique | 50 | 10 | 10 | **70** | `90,44 – 350,44` | `23,0` | **`0 %`** | `0,0 %` |
+
+### 7.3 Répartition par régime (`regime`)
+- `topo` : **709** | `standard` : **643** | `real_brgm50k` : **624** | `real_gmna` : **280** | `hard_color` : **271** | `hf_v2_anchor` : **244** | `no_contacts` : **224** | `hard_pattern` : **223** | `physical_deg` : **180**
+
+### 7.4 Contrôles qualité & publication
+- **Doublons (`dup_ids`)** : `0` | **Chevauchement train↔test (`train_test_overlap`)** : `0`.
+- **Isolation BRGM 10 départements** : **100 % disjointe** (`009, 021, 024, 029, 034, 063, 073, 088` strictement `train`, Manche `050` strictement `validation`, **Calvados `014` strictement `test`**).
+- **Recalage de phase BRGM (`align_real_window`)** : décalages corrigés jusqu'à `5 px` sur scans WMS réels → alignement retenu entre **`0,68` et `1,00`** (2 fenêtres vides `0,00` rejetées automatiquement dans la Manche `050`).
+- **Masquage `has_fault_gt`** : `95,9 %` actives (`GEO-LiM` 70 + `UNESCO-Ethiopia` 70 = `4,1 %` strictement masquées à `0,0 %`).
+- **Test E2E `train-00000.parquet` → `GeoRas2VecV2` v2.1 (`w_cldice=0.35`)** : **PASS** (`aff=1.8445`, `fault=1.5974`, `total=2.7231`).
+- **Publication Hugging Face (`https://huggingface.co/datasets/PerfectWin/georas2vec-v3-mini`)** : dépôt créé, `README.md`, `index.csv` et `qc_report.json` publiés. L'upload des 8 shards Parquet (`1,62 Go`) depuis cette VM est bloqué par la politique réseau sortante sur `cas-server.xethub.hf.co` (`403 Forbidden`) ; les 8 shards vérifiés sont conservés prêts dans `/home/antigravity/georas_work/georas2vec_v3_mini/` pour transfert/upload direct depuis un hôte non restreint (ou le pod RunPod dès feu vert explicite de l'utilisateur).
+- **Extrapolation taille au même format** : Palier A ×5 (`33 000` tuiles) ≈ **`15,7 Go`** | Palier B ×10 (`66 000` tuiles) ≈ **`31,4 Go`** (tient sur Hugging Face gratuit en shards, 0 octet R2).

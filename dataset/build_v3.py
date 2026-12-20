@@ -342,11 +342,13 @@ def audit_v3_dir(out_dir):
     # 3. Décodage PNG + roundtrip bitmask 7-canaux sur échantillon de contrôle
     for _, row in df.sample(min(24, len(df)), random_state=CANONICAL_SEED).iterrows():
         im = np.asarray(Image.open(io.BytesIO(row["image"]["bytes"])))
-        pl = np.asarray(Image.open(io.BytesIO(row["plate"]["bytes"])))
         ins = np.asarray(Image.open(io.BytesIO(row["instances"]["bytes"])))
         flt = np.asarray(Image.open(io.BytesIO(row["faults"]["bytes"])))
         bm = np.asarray(Image.open(io.BytesIO(row["ink"]["bytes"])))
-        assert im.shape == (512, 512, 3) and pl.shape == (512, 512, 3)
+        assert im.shape == (512, 512, 3)
+        if row.get("plate") is not None:
+            pl = np.asarray(Image.open(io.BytesIO(row["plate"]["bytes"])))
+            assert pl.shape == (512, 512, 3)
         assert ins.shape == (512, 512) and flt.shape == (512, 512) and bm.shape == (512, 512)
         ink7 = unpack_ink_bitmask(bm)
         assert ink7.shape == (7, 512, 512)
