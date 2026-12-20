@@ -27,7 +27,21 @@ def load_model(path, device=None):
     ck = torch.load(path, map_location="cpu", weights_only=True)
     cfg = ck["cfg"]
     M.CFG.update(cfg); M.OFFSETS[:] = cfg["offsets"]
-    model = M.GeoRas2VecNet(cfg, pretrained=False)
+    if (
+        str(cfg.get("version", "")).startswith("2")
+        or cfg.get("sep_global_context")
+        or cfg.get("sep_ctx_type")
+        or cfg.get("relational_lab")
+        or cfg.get("relational_emb")
+        or cfg.get("relational_barrier")
+        or cfg.get("relational_ink_barrier")
+        or cfg.get("fault_strip")
+        or cfg.get("seg_coord_att")
+    ):
+        import model_v2 as M2
+        model = M2.GeoRas2VecV2(cfg, pretrained=False)
+    else:
+        model = M.GeoRas2VecNet(cfg, pretrained=False)
     model.load_state_dict({k: v.float() for k, v in ck["state_dict"].items()})
     return model.to(device).eval()
 
