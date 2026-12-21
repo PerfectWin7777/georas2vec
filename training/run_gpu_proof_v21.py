@@ -18,6 +18,7 @@ Usage :
 """
 import argparse
 import copy
+import gc
 import io
 import json
 import os
@@ -48,6 +49,9 @@ import train_v2 as T2
 
 NO_FAULT_SOURCES = {"GEO-LiM", "UNESCO-Ethiopia"}
 
+RESNET34_URL = "https://download.pytorch.org/models/resnet34-b627a593.pth"
+EFFB4_URL = "https://github.com/lukemelas/EfficientNet-PyTorch/releases/download/1.0/efficientnet-b4-6ed6700e.pth"
+
 PUBLISHED_V08_REF = [
     {
         "groupe": "BRGM-50k / real",
@@ -75,7 +79,49 @@ PUBLISHED_V08_REF = [
 
 
 def get_rss_mb():
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        pass
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+
+
+def load_imagenet_encoders_direct(model):
+    """Charge resnet34 & efficientnet-b4 ImageNet directement sans HF Xet (contourne HTTP 403 cas-server)."""
+    # 1) Séparateur ResNet34
+    sep_enc = model.sep.net.encoder
+    sd_r = torch.hub.load_state_dict_from_url(RESNET34_URL, map_location="cpu", progress=False)
+    sep_keys = sep_enc.state_dict()
+    sd_r_filt = {k: v for k, v in sd_r.items() if k in sep_keys and sep_keys[k].shape == v.shape}
+    miss_r = [k for k in sep_keys if k not in sd_r_filt and "num_batches_tracked" not in k]
+    if miss_r:
+        raise RuntimeError(f"Clés manquantes resnet34 ({len(miss_r)}): {miss_r[:10]}")
+    sep_enc.load_state_dict(sd_r_filt, strict=False)
+    print(f"  [IMAGENET] resnet34 chargé depuis download.pytorch.org ({len(sd_r_filt)} tenseurs, 0 manquant)", flush=True)
+
+    # 2) Segmenteur EfficientNet-B4 (avec adaptation RGB -> c_in identique à smp.encoders._utils.patch_first_conv)
+    seg_enc = model.net.encoder
+    sd_e = torch.hub.load_state_dict_from_url(EFFB4_URL, map_location="cpu", progress=False)
+    seg_keys = seg_enc.state_dict()
+    if "_conv_stem.weight" in sd_e and "_conv_stem.weight" in seg_keys:
+        w3 = sd_e["_conv_stem.weight"].float()
+        c_in = seg_keys["_conv_stem.weight"].shape[1]
+        if w3.shape[1] == 3 and c_in != 3:
+            w_new = torch.empty(seg_keys["_conv_stem.weight"].shape, dtype=w3.dtype)
+            for i in range(c_in):
+                w_new[:, i] = w3[:, i % 3]
+            sd_e["_conv_stem.weight"] = w_new * (3.0 / float(c_in))
+    sd_e_filt = {k: v for k, v in sd_e.items() if k in seg_keys and seg_keys[k].shape == v.shape}
+    miss_e = [k for k in seg_keys if k not in sd_e_filt and "num_batches_tracked" not in k]
+    if miss_e:
+        raise RuntimeError(f"Clés manquantes efficientnet-b4 ({len(miss_e)}): {miss_e[:10]}")
+    seg_enc.load_state_dict(sd_e_filt, strict=False)
+    print(f"  [IMAGENET] efficientnet-b4 chargé depuis GitHub ({len(sd_e_filt)} tenseurs, 0 manquant)", flush=True)
+    del sd_r, sd_r_filt, sd_e, sd_e_filt
+    gc.collect()
 
 
 def save_atomic(obj, path):
@@ -109,7 +155,11 @@ def read_v3_split_compressed(data_dir, split_prefix, max_rows=None):
                 )
             )
             if max_rows is not None and len(rows) >= max_rows:
+                del tbl
+                gc.collect()
                 return rows
+        del tbl
+        gc.collect()
     return rows
 
 
@@ -477,15 +527,20 @@ def main():
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     log_every = max(1, min(args.log_every, args.eval_every))
 
-    # Chargement compressé en mémoire
+    # Chargement compressé en mémoire (diffère test_rows en --from-imagenet pour économiser la RAM)
     train_rows = read_v3_split_compressed(args.data_dir, "train", max_rows=max_rows)
     val_rows = read_v3_split_compressed(args.data_dir, "validation", max_rows=max_rows)
-    test_rows = read_v3_split_compressed(args.data_dir, "test", max_rows=max_rows)
+    if args.from_imagenet:
+        test_rows = None
+    else:
+        test_rows = read_v3_split_compressed(args.data_dir, "test", max_rows=max_rows)
+        if args.smoke_test:
+            test_rows = test_rows[:eval_max]
     if args.smoke_test:
         val_rows = val_rows[:eval_max]
-        test_rows = test_rows[:eval_max]
     val_sub = build_val_subset(val_rows, max_total=eval_max)
-    print(f"Données v3 : train={len(train_rows)} | val={len(val_rows)} (suivi {len(val_sub)}) | test={len(test_rows)} | RSS={get_rss_mb():.0f} Mo", flush=True)
+    t_label = "différé (Phase C)" if test_rows is None else str(len(test_rows))
+    print(f"Données v3 : train={len(train_rows)} | val={len(val_rows)} (suivi {len(val_sub)}) | test={t_label} | RSS={get_rss_mb():.0f} Mo", flush=True)
 
     sep_ckpt_path = out_dir / "sep_done.pt"
     last_ckpt_path = out_dir / "last_state.pt"
@@ -561,7 +616,9 @@ def main():
 
     # ------------------------------------------------------------ Phase A : Warm-start/ImageNet + séparateur multi-label
     need_pretrained = bool(args.from_imagenet and not args.smoke_test and not have_resume_last and not have_resume_sep)
-    model = M2.GeoRas2VecV2(cfg21, pretrained=need_pretrained).to(dev)
+    model = M2.GeoRas2VecV2(cfg21, pretrained=False).to(dev)
+    if need_pretrained:
+        load_imagenet_encoders_direct(model)
     if have_resume_last:
         print(f"\n=== PHASE A : Ignorée (--resume depuis {last_ckpt_path.name}) ===", flush=True)
     elif have_resume_sep:
@@ -571,7 +628,7 @@ def main():
     else:
         if args.from_imagenet:
             gentle_init_new_gates(model)
-            print(f"\n=== PHASE A : Init ImageNet (pretrained={need_pretrained}) + entraînement séparateur ({args.sep_steps} pas, eff_batch={args.batch*grad_accum}) ===", flush=True)
+            print(f"\n=== PHASE A : Init ImageNet directe (pretrained={need_pretrained}) + entraînement séparateur ({args.sep_steps} pas, eff_batch={args.batch*grad_accum}) ===", flush=True)
         else:
             print(f"\n=== PHASE A : Warm-start v0.8 -> v2.1 + adaptation séparateur ({args.sep_steps} pas, eff_batch={args.batch*grad_accum}) ===", flush=True)
             res_ws = model.load_v08_checkpoint(v08_sd)
@@ -804,6 +861,13 @@ def main():
         torch.cuda.empty_cache()
 
     # ------------------------------------------------------------ Phase C : Évaluation finale v2.1
+    if test_rows is None:
+        del train_rows, val_rows, val_sub
+        gc.collect()
+        test_rows = read_v3_split_compressed(args.data_dir, "test", max_rows=max_rows)
+        if args.smoke_test:
+            test_rows = test_rows[:eval_max]
+        print(f"Split test chargé pour Phase C : {len(test_rows)} tuiles | RSS={get_rss_mb():.0f} Mo", flush=True)
     print("\n=== PHASE C : Évaluation finale GeoRas2Vec v2.1 (best_fp16.pt via pipeline.load_model) ===", flush=True)
     m21 = P.load_model(str(out_dir / "best_fp16.pt"), device=str(dev))
     df21 = full_test_suite(m21, test_rows, device=dev, n_stress=n_stress)
