@@ -22,6 +22,7 @@ import io
 import json
 import os
 import random
+import resource
 import sys
 import time
 from pathlib import Path
@@ -46,6 +47,42 @@ import seg_eval as SE
 import train_v2 as T2
 
 NO_FAULT_SOURCES = {"GEO-LiM", "UNESCO-Ethiopia"}
+
+PUBLISHED_V08_REF = [
+    {
+        "groupe": "BRGM-50k / real",
+        "tuiles_v08": 64,
+        "ARAND_v08": 0.1231,
+        "surface_v08": 0.906,
+        "petites_v08": 0.458,
+        "p40_200_v08": 0.204,
+        "grandes_v08": 0.823,
+        "F1_failles_v08": np.nan,
+        "F1_f05_v08": 0.0243,
+    },
+    {
+        "groupe": "TEST COMPLET",
+        "tuiles_v08": 672,
+        "ARAND_v08": 0.1053,
+        "surface_v08": 0.923,
+        "petites_v08": np.nan,
+        "p40_200_v08": np.nan,
+        "grandes_v08": np.nan,
+        "F1_failles_v08": 0.9624,
+        "F1_f05_v08": np.nan,
+    },
+]
+
+
+def get_rss_mb():
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0
+
+
+def save_atomic(obj, path):
+    path = Path(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
 
 
 def read_v3_split_compressed(data_dir, split_prefix, max_rows=None):
@@ -96,20 +133,21 @@ def spread(rows, n):
 class V3ParquetDataset(Dataset):
     """Dataset v3 compressé en RAM : 35 % réel / 65 % synth., augmentations sur régimes `standard` uniquement."""
 
-    def __init__(self, rows, steps, batch_size, crop=448, p_real=0.35, seed=2026):
+    def __init__(self, rows, steps, batch_size, crop=448, p_real=0.35, seed=2026, start_idx=0):
         self.rows = rows
         self.real_idx = [i for i, r in enumerate(rows) if r["kind"] == "real"]
         self.syn_idx = [i for i, r in enumerate(rows) if r["kind"] != "real"]
-        self.total = steps * batch_size
+        self.total = max(0, int(steps * batch_size))
         self.crop = crop
         self.p_real = p_real
         self.seed = seed
+        self.start_idx = int(start_idx)
 
     def __len__(self):
         return self.total
 
     def __getitem__(self, i):
-        rng = np.random.default_rng([i, self.seed])
+        rng = np.random.default_rng([self.start_idx + i, self.seed])
         py_rng = random.Random(int(rng.integers(1 << 30)))
         if self.real_idx and self.syn_idx:
             pool = self.real_idx if rng.random() < self.p_real else self.syn_idx
@@ -378,16 +416,22 @@ def main():
     ap.add_argument("--data-dir", required=True)
     ap.add_argument("--out-dir", default="/workspace/proof_out")
     ap.add_argument("--v08-ckpt", default="")
+    ap.add_argument("--from-imagenet", action="store_true", help="Initialise v2.1 depuis ImageNet (sans télécharger v0.8 ni exécuter la Phase 0).")
     ap.add_argument("--sep-steps", type=int, default=800)
     ap.add_argument("--steps", type=int, default=4500)
     ap.add_argument("--unfreeze-step", type=int, default=3150)
     ap.add_argument("--eval-every", type=int, default=900)
+    ap.add_argument("--log-every", type=int, default=25)
+    ap.add_argument("--save-every", type=int, default=100)
+    ap.add_argument("--val-max", type=int, default=96)
     ap.add_argument("--batch", type=int, default=8)
+    ap.add_argument("--grad-accum", type=int, default=1)
     ap.add_argument("--crop", type=int, default=448)
     ap.add_argument("--lr", type=float, default=2.5e-4)
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--push-hf", default="PerfectWin/georas2vec-model")
     ap.add_argument("--hf-subdir", default="v2.1-proof")
+    ap.add_argument("--resume", action="store_true")
     ap.add_argument("--smoke-test", action="store_true")
     args = ap.parse_args()
 
@@ -398,6 +442,7 @@ def main():
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    grad_accum = max(1, int(args.grad_accum))
 
     if args.smoke_test:
         dev = torch.device("cpu")
@@ -405,18 +450,32 @@ def main():
         args.steps = 2
         args.unfreeze_step = 2
         args.eval_every = 1
+        args.log_every = 1
         args.batch = 2
         args.crop = 128
+        args.val_max = 2
         max_rows = 4
         eval_max = 2
         n_stress = 2
-        print("[SMOKE TEST] CPU mode (resnet18, tiny batch/steps, no HF download/upload)", flush=True)
+        print(f"[SMOKE TEST] CPU mode (resnet18, grad_accum={grad_accum}, save_every={args.save_every}, resume={args.resume})", flush=True)
     else:
         dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         max_rows = None
-        eval_max = 96
+        eval_max = max(1, int(args.val_max))
         n_stress = 60
         print(f"Device: {dev}" + (f" ({torch.cuda.get_device_name(0)})" if dev.type == "cuda" else ""), flush=True)
+
+    if dev.type == "cpu":
+        n_threads = max(1, os.cpu_count() or 2)
+        torch.set_num_threads(n_threads)
+        n_workers = 0
+        print(f"CPU config: threads={torch.get_num_threads()}, num_workers=0, batch={args.batch}x{grad_accum}={args.batch*grad_accum}, crop={args.crop}", flush=True)
+    else:
+        n_workers = min(4, os.cpu_count() or 2)
+
+    use_amp = dev.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+    log_every = max(1, min(args.log_every, args.eval_every))
 
     # Chargement compressé en mémoire
     train_rows = read_v3_split_compressed(args.data_dir, "train", max_rows=max_rows)
@@ -426,10 +485,25 @@ def main():
         val_rows = val_rows[:eval_max]
         test_rows = test_rows[:eval_max]
     val_sub = build_val_subset(val_rows, max_total=eval_max)
-    print(f"Données v3 : train={len(train_rows)} | val={len(val_rows)} (suivi {len(val_sub)}) | test={len(test_rows)}", flush=True)
+    print(f"Données v3 : train={len(train_rows)} | val={len(val_rows)} (suivi {len(val_sub)}) | test={len(test_rows)} | RSS={get_rss_mb():.0f} Mo", flush=True)
 
-    # ------------------------------------------------------------ Phase 0 : Baseline v0.8
-    if args.smoke_test:
+    sep_ckpt_path = out_dir / "sep_done.pt"
+    last_ckpt_path = out_dir / "last_state.pt"
+    v08_csv_path = out_dir / "v08_test_metrics.csv"
+
+    have_resume_last = args.resume and last_ckpt_path.exists()
+    have_resume_sep = args.resume and sep_ckpt_path.exists()
+
+    # ------------------------------------------------------------ Phase 0 : Baseline v0.8 (ou init ImageNet)
+    df08 = None
+    v08_sd = None
+    if args.from_imagenet:
+        if args.smoke_test:
+            cfg21 = {**M2.DEFAULT_CFG_V2, "encoder": "resnet18", "sep_encoder": "resnet18"}
+        else:
+            cfg21 = dict(M2.DEFAULT_CFG_V2)
+        print("\n=== PHASE 0 : Ignorée (--from-imagenet -> init ImageNet pour efficientnet-b4 + resnet34) ===", flush=True)
+    elif args.smoke_test:
         cfg08 = dict(
             arch="unetpp",
             encoder="resnet18",
@@ -449,6 +523,15 @@ def main():
         m08 = M2.GeoRas2VecV2(cfg08, pretrained=False).to(dev).eval()
         v08_sd = m08.state_dict()
         cfg21 = {**M2.DEFAULT_CFG_V2, "encoder": "resnet18", "sep_encoder": "resnet18"}
+        if args.resume and v08_csv_path.exists():
+            df08 = pd.read_csv(v08_csv_path)
+            print("\n=== PHASE 0 : v08_test_metrics.csv rechargé (--resume) ===", flush=True)
+        else:
+            print("\n=== PHASE 0 : Baseline v0.8 sur test gelé ===", flush=True)
+            df08 = full_test_suite(m08, test_rows, device=dev, n_stress=n_stress)
+            df08.to_csv(v08_csv_path, index=False)
+            print(df08.to_string(index=False), flush=True)
+        del m08
     else:
         ckpt_path = args.v08_ckpt
         if not ckpt_path:
@@ -460,63 +543,95 @@ def main():
                 token=os.environ.get("HF_TOKEN") or None,
             )
         print(f"Baseline v0.8 checkpoint: {ckpt_path}", flush=True)
-        m08 = P.load_model(ckpt_path, device=str(dev))
         ck08 = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         v08_sd = {k: v.float() for k, v in ck08["state_dict"].items()}
         cfg21 = {**M2.DEFAULT_CFG_V2, "offsets": list(ck08["cfg"]["offsets"]), "encoder": ck08["cfg"].get("encoder", "efficientnet-b4")}
+        if args.resume and v08_csv_path.exists():
+            df08 = pd.read_csv(v08_csv_path)
+            print("\n=== PHASE 0 : v08_test_metrics.csv rechargé (--resume) ===", flush=True)
+        else:
+            m08 = P.load_model(ckpt_path, device=str(dev))
+            print("\n=== PHASE 0 : Baseline v0.8 sur test gelé ===", flush=True)
+            df08 = full_test_suite(m08, test_rows, device=dev, n_stress=n_stress)
+            df08.to_csv(v08_csv_path, index=False)
+            print(df08.to_string(index=False), flush=True)
+            del m08
+        if dev.type == "cuda":
+            torch.cuda.empty_cache()
 
-    print("\n=== PHASE 0 : Baseline v0.8 sur test gelé ===", flush=True)
-    df08 = full_test_suite(m08, test_rows, device=dev, n_stress=n_stress)
-    df08.to_csv(out_dir / "v08_test_metrics.csv", index=False)
-    print(df08.to_string(index=False), flush=True)
-    del m08
-    if dev.type == "cuda":
-        torch.cuda.empty_cache()
+    # ------------------------------------------------------------ Phase A : Warm-start/ImageNet + séparateur multi-label
+    need_pretrained = bool(args.from_imagenet and not args.smoke_test and not have_resume_last and not have_resume_sep)
+    model = M2.GeoRas2VecV2(cfg21, pretrained=need_pretrained).to(dev)
+    if have_resume_last:
+        print(f"\n=== PHASE A : Ignorée (--resume depuis {last_ckpt_path.name}) ===", flush=True)
+    elif have_resume_sep:
+        sep_ck = torch.load(sep_ckpt_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(sep_ck["state_dict"])
+        print(f"\n=== PHASE A : Ignorée (--resume depuis {sep_ckpt_path.name}, sep_steps={sep_ck.get('sep_steps')}) ===", flush=True)
+    else:
+        if args.from_imagenet:
+            gentle_init_new_gates(model)
+            print(f"\n=== PHASE A : Init ImageNet (pretrained={need_pretrained}) + entraînement séparateur ({args.sep_steps} pas, eff_batch={args.batch*grad_accum}) ===", flush=True)
+        else:
+            print(f"\n=== PHASE A : Warm-start v0.8 -> v2.1 + adaptation séparateur ({args.sep_steps} pas, eff_batch={args.batch*grad_accum}) ===", flush=True)
+            res_ws = model.load_v08_checkpoint(v08_sd)
+            print(f"  Warm-start loaded (missing={len(res_ws.missing_keys)}, unexpected={len(res_ws.unexpected_keys)})", flush=True)
+            gentle_init_new_gates(model)
+        print(f"  Paramètres v2.1 : {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M | RSS={get_rss_mb():.0f} Mo", flush=True)
 
-    # ------------------------------------------------------------ Phase A : Warm-start + séparateur multi-label
-    print(f"\n=== PHASE A : Warm-start v0.8 -> v2.1 + adaptation séparateur ({args.sep_steps} pas) ===", flush=True)
-    model = M2.GeoRas2VecV2(cfg21, pretrained=False).to(dev)
-    res_ws = model.load_v08_checkpoint(v08_sd)
-    print(f"  Warm-start loaded (missing={len(res_ws.missing_keys)}, unexpected={len(res_ws.unexpected_keys)})", flush=True)
-    gentle_init_new_gates(model)
-    print(f"  Paramètres v2.1 : {sum(p.numel() for p in model.parameters()) / 1e6:.2f} M", flush=True)
+        for p in model.parameters():
+            p.requires_grad_(False)
+        model.set_separator_trainable(True, freeze_bn=False)
 
-    # Gel du segmenteur & têtes, dégel séparateur uniquement
-    for p in model.parameters():
-        p.requires_grad_(False)
-    model.set_separator_trainable(True, freeze_bn=False)
-    use_amp = dev.type == "cuda"
-    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
-    n_workers = 0 if args.smoke_test else min(4, os.cpu_count() or 2)
-
-    sep_ds = V3ParquetDataset(train_rows, steps=args.sep_steps, batch_size=args.batch, crop=args.crop, seed=args.seed + 1)
-    sep_dl = DataLoader(sep_ds, batch_size=args.batch, shuffle=False, num_workers=n_workers, pin_memory=use_amp, drop_last=True)
-    opt_s = torch.optim.AdamW(model.sep.parameters(), lr=2e-4, weight_decay=1e-4)
-    sched_s = torch.optim.lr_scheduler.OneCycleLR(opt_s, max_lr=2e-4, total_steps=args.sep_steps, pct_start=0.1)
-    model.train()
-    for step, batch in enumerate(sep_dl, 1):
-        bx, _, _, _, _, bink, bplate, bpmask = (t.to(dev, non_blocking=use_amp) for t in batch)
-        opt_s.zero_grad(set_to_none=True)
-        with torch.autocast(dev.type, enabled=use_amp):
-            pl, ink_lg = model.sep(bx)
-            l_pl = (torch.abs(pl.float() - bplate) * bpmask).sum() / (bpmask.sum().clamp(min=1.0) * 3.0) * 4.0
-            l_ik = F.binary_cross_entropy_with_logits(ink_lg.float(), bink) + 0.5 * M2._soft_dice_loss(
-                torch.sigmoid(ink_lg.float()[:, 1:]), bink[:, 1:], dims=(0, 2, 3)
-            )
-            loss_s = l_pl + l_ik
-        if torch.isfinite(loss_s):
-            scaler.scale(loss_s).backward()
-            scaler.unscale_(opt_s)
-            torch.nn.utils.clip_grad_norm_(model.sep.parameters(), 5.0)
-            scaler.step(opt_s)
-            scaler.update()
-        sched_s.step()
-        if step % max(1, args.sep_steps // 4) == 0 or step == args.sep_steps:
-            print(f"  [SEP] {step}/{args.sep_steps} | loss={float(loss_s):.4f} (plate={float(l_pl):.4f}, ink={float(l_ik):.4f})", flush=True)
-    del sep_dl, sep_ds, opt_s, sched_s
+        sep_ds = V3ParquetDataset(train_rows, steps=args.sep_steps * grad_accum, batch_size=args.batch, crop=args.crop, seed=args.seed + 1)
+        sep_dl = DataLoader(sep_ds, batch_size=args.batch, shuffle=False, num_workers=n_workers, pin_memory=use_amp, drop_last=True)
+        sep_it = iter(sep_dl)
+        opt_s = torch.optim.AdamW(model.sep.parameters(), lr=2e-4 if not args.from_imagenet else 3e-4, weight_decay=1e-4)
+        sched_s = torch.optim.lr_scheduler.OneCycleLR(opt_s, max_lr=opt_s.param_groups[0]["lr"], total_steps=args.sep_steps, pct_start=0.1)
+        sep_log_every = max(1, min(args.log_every, max(1, args.sep_steps // 4)))
+        t_sep = time.time()
+        model.train()
+        for step in range(1, args.sep_steps + 1):
+            opt_s.zero_grad(set_to_none=True)
+            step_loss, step_pl, step_ik, good_ga = 0.0, 0.0, 0.0, 0
+            for _ in range(grad_accum):
+                batch = next(sep_it)
+                bx, _, _, _, _, bink, bplate, bpmask = (t.to(dev, non_blocking=use_amp) for t in batch)
+                with torch.autocast(dev.type, enabled=use_amp):
+                    pl, ink_lg = model.sep(bx)
+                    l_pl = (torch.abs(pl.float() - bplate) * bpmask).sum() / (bpmask.sum().clamp(min=1.0) * 3.0) * 4.0
+                    l_ik = F.binary_cross_entropy_with_logits(ink_lg.float(), bink) + 0.5 * M2._soft_dice_loss(
+                        torch.sigmoid(ink_lg.float()[:, 1:]), bink[:, 1:], dims=(0, 2, 3)
+                    )
+                    loss_s = l_pl + l_ik
+                if torch.isfinite(loss_s):
+                    scaler.scale(loss_s / grad_accum).backward()
+                    step_loss += float(loss_s.detach())
+                    step_pl += float(l_pl.detach())
+                    step_ik += float(l_ik.detach())
+                    good_ga += 1
+            if good_ga > 0:
+                scaler.unscale_(opt_s)
+                torch.nn.utils.clip_grad_norm_(model.sep.parameters(), 5.0)
+                scaler.step(opt_s)
+                scaler.update()
+            sched_s.step()
+            if step % sep_log_every == 0 or step == args.sep_steps:
+                el = time.time() - t_sep
+                eta_min = (el / step) * (args.sep_steps - step) / 60.0
+                denom = max(good_ga, 1)
+                print(
+                    f"  [SEP] {step:4d}/{args.sep_steps} | loss={step_loss/denom:.4f} "
+                    f"(plate={step_pl/denom:.4f}, ink={step_ik/denom:.4f}) | "
+                    f"{el/60:.1f} min | ETA {eta_min:.1f} min | RSS={get_rss_mb():.0f} Mo",
+                    flush=True,
+                )
+        save_atomic({"state_dict": model.state_dict(), "sep_steps": args.sep_steps, "cfg": cfg21}, sep_ckpt_path)
+        print(f"  [SEP] Checkpoint sauvegardé -> {sep_ckpt_path}", flush=True)
+        del sep_it, sep_dl, sep_ds, opt_s, sched_s
 
     # ------------------------------------------------------------ Phase B : Entraînement conjoint v2.1
-    print(f"\n=== PHASE B : Entraînement GeoRas2Vec v2.1 ({args.steps} pas, dégel sep à {args.unfreeze_step}) ===", flush=True)
+    print(f"\n=== PHASE B : Entraînement GeoRas2Vec v2.1 ({args.steps} pas, dégel sep à {args.unfreeze_step}, eff_batch={args.batch*grad_accum}) ===", flush=True)
     for p in model.parameters():
         p.requires_grad_(True)
     model.set_separator_trainable(False)
@@ -526,115 +641,229 @@ def main():
     EMA_DECAY = 0.999
 
     loss_fn = M2.GeoRas2VecLossV2(fault_pos_weight=10.0, w_fault=0.55, w_boundary=0.0, w_sep=0.15, w_cldice=0.35)
-    opt = make_optimizer_v21(model, lr=args.lr, head_lr_scale=3.0, sep_lr_scale=0.1)
+    opt = make_optimizer_v21(model, lr=args.lr, head_lr_scale=3.0 if not args.from_imagenet else 1.5, sep_lr_scale=0.1)
     max_lrs = [g["lr"] for g in opt.param_groups]
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=max_lrs, total_steps=args.steps, pct_start=0.08)
 
-    tr_ds = V3ParquetDataset(train_rows, steps=args.steps, batch_size=args.batch, crop=args.crop, seed=args.seed + 100)
-    tr_dl = DataLoader(tr_ds, batch_size=args.batch, shuffle=False, num_workers=n_workers, pin_memory=use_amp, drop_last=True)
-
-    hist, best_sc, run_loss, n_loss = [], 1e9, 0.0, 0
-    t_tr = time.time()
-    model.train()
-    for step, batch in enumerate(tr_dl, 1):
-        if step == args.unfreeze_step:
-            print(f"  [UNFREEZE] Dégel du séparateur à pas {step} (freeze_bn=True, lr×0.1)", flush=True)
+    hist, best_sc, start_step, prior_elapsed = [], 1e9, 0, 0.0
+    if have_resume_last:
+        ck = torch.load(last_ckpt_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(ck["model"])
+        ema.load_state_dict(ck["ema"])
+        opt.load_state_dict(ck["opt"])
+        sched.load_state_dict(ck["sched"])
+        best_sc = float(ck["best_sc"])
+        hist = list(ck["hist"])
+        start_step = int(ck["step"])
+        prior_elapsed = float(ck.get("elapsed_sec", 0.0))
+        if start_step >= args.unfreeze_step:
             model.set_separator_trainable(True, freeze_bn=True)
-        bx, baff, bmask, bflt, bhf, bink, bplate, bpmask = (t.to(dev, non_blocking=use_amp) for t in batch)
-        opt.zero_grad(set_to_none=True)
-        with torch.autocast(dev.type, enabled=use_amp):
-            out = model(bx, return_aux=True)
-            loss, parts = loss_fn(
-                out,
-                baff,
-                bmask,
-                bflt,
-                has_fault_gt=bhf,
-                plate_gt=bplate if not model.freeze_sep else None,
-                plate_mask=bpmask if not model.freeze_sep else None,
-                ink_gt=bink if not model.freeze_sep else None,
-            )
-        if not torch.isfinite(loss):
-            print(f"  [WARN] step {step}: non-finite loss, skipped", flush=True)
-            sched.step()
-            continue
-        scaler.scale(loss).backward()
-        scaler.unscale_(opt)
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
-        scaler.step(opt)
-        scaler.update()
-        sched.step()
+        print(f"  [RESUME] Reprise exacte au pas {start_step}/{args.steps} (best_sc={best_sc:.4f}, déjà {prior_elapsed/3600:.2f} h)", flush=True)
 
-        with torch.no_grad():
-            d = min(EMA_DECAY, (1 + step) / (10 + step))
-            for pe, pm in zip(ema.parameters(), model.parameters()):
-                pe.mul_(d).add_(pm.detach(), alpha=1.0 - d)
-            for be, bm in zip(ema.buffers(), model.buffers()):
-                be.copy_(bm)
+    rem_steps = max(0, args.steps - start_step)
+    t_tr = time.time()
+    if rem_steps > 0:
+        tr_ds = V3ParquetDataset(
+            train_rows,
+            steps=rem_steps * grad_accum,
+            batch_size=args.batch,
+            crop=args.crop,
+            seed=args.seed + 100,
+            start_idx=start_step * args.batch * grad_accum,
+        )
+        tr_dl = DataLoader(tr_ds, batch_size=args.batch, shuffle=False, num_workers=n_workers, pin_memory=use_amp, drop_last=True)
+        tr_it = iter(tr_dl)
 
-        run_loss += float(loss.detach())
-        n_loss += 1
-        if step % max(1, min(250, args.eval_every)) == 0 or step == args.steps:
-            print(
-                f"  pas {step:4d}/{args.steps} | loss={run_loss/max(n_loss,1):.4f} "
-                f"(aff={parts.get('aff',0):.3f} flt={parts.get('fault',0):.3f} sep={parts.get('sep',0):.3f}) "
-                f"| {(time.time()-t_tr)/60:.1f} min",
-                flush=True,
-            )
+        run_loss, n_loss = 0.0, 0
+        run_aff, run_flt, run_sep = 0.0, 0.0, 0.0
+        model.train()
+        if start_step >= args.unfreeze_step:
+            model.set_separator_trainable(True, freeze_bn=True)
 
-        if step % args.eval_every == 0 or step == args.steps:
-            row = dict(step=step, loss=round(run_loss / max(n_loss, 1), 4), minutes=round((time.time() - t_start) / 60.0, 2))
-            for tag, net_eval in (("modele", model), ("ema", ema)):
-                sc, rar, sar, bar, summ = val_score_v3(net_eval, val_sub, dev)
-                row.update(
-                    {
-                        f"{tag}_score": round(sc, 4),
-                        f"{tag}_reel": round(rar, 4),
-                        f"{tag}_synth": round(sar, 4),
-                        f"{tag}_brgm": round(bar, 4) if pd.notna(bar) else None,
-                        f"{tag}_F1": round(summ["F1_failles"], 4) if pd.notna(summ["F1_failles"]) else None,
-                    }
-                )
-                if sc < best_sc:
-                    best_sc = sc
-                    torch.save({"state_dict": net_eval.state_dict(), "cfg": model.cfg, "step": step, "val_score": float(sc), "poids": tag}, out_dir / "best.pt")
-                    T2.save_fp16_checkpoint(net_eval, str(out_dir / "best_fp16.pt"), step=step, val_score=float(sc))
-                    row["meilleur"] = tag
-            model.train()
-            if not model.freeze_sep:
+        for step in range(start_step + 1, args.steps + 1):
+            if step == args.unfreeze_step:
+                print(f"  [UNFREEZE] Dégel du séparateur à pas {step} (freeze_bn=True, lr×0.1)", flush=True)
                 model.set_separator_trainable(True, freeze_bn=True)
-            hist.append(row)
-            pd.DataFrame(hist).to_csv(out_dir / "history.csv", index=False)
-            print("  VALIDATION:", json.dumps(row, ensure_ascii=False), flush=True)
-            run_loss, n_loss = 0.0, 0
 
-    del tr_dl, tr_ds, ema, opt, sched
+            opt.zero_grad(set_to_none=True)
+            step_loss, step_aff, step_flt, step_sep, good_ga = 0.0, 0.0, 0.0, 0.0, 0
+            for _ in range(grad_accum):
+                batch = next(tr_it)
+                bx, baff, bmask, bflt, bhf, bink, bplate, bpmask = (t.to(dev, non_blocking=use_amp) for t in batch)
+                with torch.autocast(dev.type, enabled=use_amp):
+                    out = model(bx, return_aux=True)
+                    loss, parts = loss_fn(
+                        out,
+                        baff,
+                        bmask,
+                        bflt,
+                        has_fault_gt=bhf,
+                        plate_gt=bplate if not model.freeze_sep else None,
+                        plate_mask=bpmask if not model.freeze_sep else None,
+                        ink_gt=bink if not model.freeze_sep else None,
+                    )
+                if torch.isfinite(loss):
+                    scaler.scale(loss / grad_accum).backward()
+                    step_loss += float(loss.detach())
+                    step_aff += float(parts.get("aff", 0.0))
+                    step_flt += float(parts.get("fault", 0.0))
+                    step_sep += float(parts.get("sep", 0.0))
+                    good_ga += 1
+                else:
+                    print(f"  [WARN] step {step}: non-finite micro-batch loss, skipped", flush=True)
+
+            if good_ga > 0:
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+                scaler.step(opt)
+                scaler.update()
+            sched.step()
+
+            with torch.no_grad():
+                d = min(EMA_DECAY, (1 + step) / (10 + step))
+                for pe, pm in zip(ema.parameters(), model.parameters()):
+                    pe.mul_(d).add_(pm.detach(), alpha=1.0 - d)
+                for be, bm in zip(ema.buffers(), model.buffers()):
+                    be.copy_(bm)
+
+            if good_ga > 0:
+                run_loss += step_loss / good_ga
+                run_aff += step_aff / good_ga
+                run_flt += step_flt / good_ga
+                run_sep += step_sep / good_ga
+                n_loss += 1
+
+            session_sec = time.time() - t_tr
+            total_el_sec = prior_elapsed + session_sec
+            done_this_session = step - start_step
+            sec_per_step = session_sec / max(done_this_session, 1)
+            eta_hr = sec_per_step * (args.steps - step) / 3600.0
+
+            if step % log_every == 0 or step == args.steps:
+                nl = max(n_loss, 1)
+                print(
+                    f"  pas {step:4d}/{args.steps} | loss={run_loss/nl:.4f} "
+                    f"(aff={run_aff/nl:.3f} flt={run_flt/nl:.3f} sep={run_sep/nl:.3f}) | "
+                    f"{sec_per_step:.1f}s/pas | {total_el_sec/3600:.2f}h | ETA {eta_hr:.1f}h | RSS={get_rss_mb():.0f} Mo",
+                    flush=True,
+                )
+
+            did_eval = (step % args.eval_every == 0 or step == args.steps)
+            if did_eval:
+                nl = max(n_loss, 1)
+                row = dict(step=step, loss=round(run_loss / nl, 4), minutes=round(total_el_sec / 60.0, 2))
+                for tag, net_eval in (("modele", model), ("ema", ema)):
+                    sc, rar, sar, bar, summ = val_score_v3(net_eval, val_sub, dev)
+                    row.update(
+                        {
+                            f"{tag}_score": round(sc, 4),
+                            f"{tag}_reel": round(rar, 4),
+                            f"{tag}_synth": round(sar, 4),
+                            f"{tag}_brgm": round(bar, 4) if pd.notna(bar) else None,
+                            f"{tag}_F1": round(summ["F1_failles"], 4) if pd.notna(summ["F1_failles"]) else None,
+                        }
+                    )
+                    if sc < best_sc:
+                        best_sc = sc
+                        save_atomic(
+                            {"state_dict": net_eval.state_dict(), "cfg": model.cfg, "step": step, "val_score": float(sc), "poids": tag},
+                            out_dir / "best.pt",
+                        )
+                        T2.save_fp16_checkpoint(net_eval, str(out_dir / "best_fp16.pt"), step=step, val_score=float(sc))
+                        row["meilleur"] = tag
+                model.train()
+                if not model.freeze_sep:
+                    model.set_separator_trainable(True, freeze_bn=True)
+                hist.append(row)
+                pd.DataFrame(hist).to_csv(out_dir / "history.csv", index=False)
+                print("  VALIDATION:", json.dumps(row, ensure_ascii=False), flush=True)
+                run_loss, run_aff, run_flt, run_sep, n_loss = 0.0, 0.0, 0.0, 0.0, 0
+
+            if (args.save_every > 0 and step % args.save_every == 0) or did_eval:
+                save_atomic(
+                    {
+                        "step": step,
+                        "model": model.state_dict(),
+                        "ema": ema.state_dict(),
+                        "opt": opt.state_dict(),
+                        "sched": sched.state_dict(),
+                        "best_sc": float(best_sc),
+                        "hist": hist,
+                        "elapsed_sec": float(prior_elapsed + (time.time() - t_tr)),
+                        "cfg": model.cfg,
+                    },
+                    last_ckpt_path,
+                )
+
+        del tr_it, tr_dl, tr_ds
+
+    if not (out_dir / "best_fp16.pt").exists():
+        T2.save_fp16_checkpoint(ema, str(out_dir / "best_fp16.pt"), step=args.steps, val_score=float(best_sc))
+    del ema, opt, sched, model
     if dev.type == "cuda":
         torch.cuda.empty_cache()
 
-    # ------------------------------------------------------------ Phase C : Duel final v2.1 vs v0.8
+    # ------------------------------------------------------------ Phase C : Évaluation finale v2.1
     print("\n=== PHASE C : Évaluation finale GeoRas2Vec v2.1 (best_fp16.pt via pipeline.load_model) ===", flush=True)
     m21 = P.load_model(str(out_dir / "best_fp16.pt"), device=str(dev))
     df21 = full_test_suite(m21, test_rows, device=dev, n_stress=n_stress)
     df21.to_csv(out_dir / "v21_test_metrics.csv", index=False)
-    cmp_df = build_comparison_table(df08, df21)
-    cmp_df.to_csv(out_dir / "comparison_v08_vs_v21.csv", index=False)
-    print("\n=== COMPARAISON FINALE v0.8 vs v2.1 ===", flush=True)
+    print("\n=== RÉSULTATS FINAUX v2.1 (TEST COMPLET + STRESS) ===", flush=True)
     pd.set_option("display.width", 220)
     pd.set_option("display.max_columns", 30)
-    print(cmp_df.to_string(index=False), flush=True)
+    print(df21.to_string(index=False), flush=True)
+
+    if df08 is not None:
+        cmp_df = build_comparison_table(df08, df21)
+        cmp_name = "comparison_v08_vs_v21.csv"
+    else:
+        ref_df = pd.DataFrame(PUBLISHED_V08_REF)
+        m = ref_df.merge(df21, on="groupe", how="inner")
+        cmp_df = pd.DataFrame(
+            {
+                "groupe": m["groupe"],
+                "tuiles_v08ref": m["tuiles_v08"],
+                "tuiles_v21": m["tuiles"],
+                "ARAND_v08ref": m["ARAND_v08"],
+                "ARAND_v21": m["ARAND"],
+                "dARAND": (m["ARAND"] - m["ARAND_v08"]).round(4),
+                "surf_v08ref": m["surface_v08"],
+                "surf_v21": m["surface"],
+                "petites_v08ref": m["petites_v08"],
+                "petites_v21": m["petites"],
+                "p40_200_v08ref": m["p40_200_v08"],
+                "p40_200_v21": m["p40_200"],
+                "grandes_v08ref": m["grandes_v08"],
+                "grandes_v21": m["grandes"],
+                "F1_v08ref": m["F1_failles_v08"],
+                "F1_v21": m["F1_failles"],
+                "F1_05_v08ref": m["F1_f05_v08"],
+                "F1_05_v21": m["F1_f05"],
+            }
+        )
+        cmp_name = "comparison_v08ref_vs_v21.csv"
+
+    cmp_df.to_csv(out_dir / cmp_name, index=False)
+    print(f"\n=== COMPARAISON ({cmp_name}) ===", flush=True)
+    if len(cmp_df):
+        print(cmp_df.to_string(index=False), flush=True)
 
     meta = dict(
-        version="2.1-proof",
+        version="2.1-cpu-imagenet" if args.from_imagenet else "2.1-proof",
+        from_imagenet=bool(args.from_imagenet),
         seed=args.seed,
         sep_steps=args.sep_steps,
         steps=args.steps,
         unfreeze_step=args.unfreeze_step,
         batch=args.batch,
+        grad_accum=grad_accum,
+        eff_batch=args.batch * grad_accum,
         crop=args.crop,
         lr=args.lr,
+        val_max=eval_max,
         best_val_score=round(float(best_sc), 4),
-        total_minutes=round((time.time() - t_start) / 60.0, 2),
+        total_minutes=round((prior_elapsed + (time.time() - t_start)) / 60.0, 2),
+        peak_rss_mb=round(get_rss_mb(), 1),
         cfg=cfg21,
         comparison=cmp_df.to_dict("records"),
     )
@@ -643,7 +872,7 @@ def main():
     # ------------------------------------------------------------ Phase D : Upload HF
     if not args.smoke_test and args.push_hf:
         upload_proof_to_hf(out_dir, args.push_hf, args.hf_subdir)
-    print(f"\n=== FIN DU TEST DE PREUVE v2.1 en {(time.time() - t_start) / 60.0:.1f} min ===", flush=True)
+    print(f"\n=== FIN DU TEST DE PREUVE v2.1 en {(prior_elapsed + (time.time() - t_start)) / 60.0:.1f} min ===", flush=True)
 
 
 if __name__ == "__main__":
