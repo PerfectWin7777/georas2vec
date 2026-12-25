@@ -223,8 +223,8 @@ def macro_job(job):
 class Store:
     """Dossier local + branche HF `regen` : un fichier déjà présent d'un côté ou de l'autre n'est pas refait."""
 
-    def __init__(self, out, push):
-        self.out, self.push, self.there = Path(out), push, set()
+    def __init__(self, out, push, drop=False):
+        self.out, self.push, self.drop, self.there = Path(out), push, drop, set()
         self.out.mkdir(parents=True, exist_ok=True)
         if push:
             assert BRANCH != "main"
@@ -248,12 +248,18 @@ class Store:
                     if k == 5:
                         raise
                     time.sleep(random.uniform(2, 6) * (k + 1))
-        print(f"  [ÉCRIT] {name} : {len(recs)} tuiles, {p.stat().st_size / 1e6:.0f} Mo", flush=True)
+        size = p.stat().st_size
+        if self.push and self.drop:                         # on n'efface la copie locale que si HF annonce la même taille
+            info = self.api.get_paths_info(REPO, [f"parts/{name}"], repo_type="dataset", revision=BRANCH)
+            assert info and info[0].size == size, f"envoi incomplet : {name}"
+            p.unlink()
+            self.there.add(f"parts/{name}")
+        print(f"  [ÉCRIT] {name} : {len(recs)} tuiles, {size / 1e6:.0f} Mo", flush=True)
 
 
 def run_synth(a):
     k, n = map(int, a.part.split("/"))
-    store, ctx = Store(a.out, a.push), mp.get_context("fork")
+    store, ctx = Store(a.out, a.push, a.drop_local), mp.get_context("fork")
     splits = ("train",) if a.split == "train" else ("validation", "test")
     if a.split == "train":
         doc = json.loads(PROTECTED.read_text())
@@ -359,7 +365,7 @@ def fix_meta(r, v1):
 
 def run_reals(a):
     """Originaux repris à l'octet près ; encre et métadonnées complétées ; copies dégradées refaites avec leurs étiquettes exactes."""
-    store, v1, buf, cnt = Store(a.out, a.push), v1_meta(), collections.defaultdict(list), collections.Counter()
+    store, v1, buf, cnt = Store(a.out, a.push, a.drop_local), v1_meta(), collections.defaultdict(list), collections.Counter()
     ctx = mp.get_context("fork")
 
     def flush(kind, force=False):
@@ -547,6 +553,7 @@ def main():
     ap.add_argument("--out", default="/tmp/rebuild_v4/parts")
     ap.add_argument("--final", default="/tmp/rebuild_v4/final")
     ap.add_argument("--push", action="store_true", help=f"envoie chaque fichier dans parts/ sur la branche HF `{BRANCH}`")
+    ap.add_argument("--drop-local", action="store_true", help="avec --push : efface la copie locale une fois l'envoi vérifié")
     ap.add_argument("--compare-main", action="store_true", help="check : compare l'empreinte des vrais scans à celle de main")
     a = ap.parse_args()
     {"protect": run_protect, "synth": run_synth, "reals": run_reals, "merge": run_merge, "check": run_check}[a.step](a)
