@@ -336,48 +336,64 @@ Fichiers CSV/JSON archivés dans [`docs/results_v22_proof/`](results_v22_proof/)
 
 ---
 
-## 10. Benchmark équitable contre DARPA / USGS — Goldman, Graham Lederer et al. (2025) & DIGMAPPER (2025) (`2026-12-25`)
+## 10. Benchmark contre les métriques DARPA / USGS — Goldman, Graham Lederer et al. (2025) & DIGMAPPER (2025) (`2026-12-25`)
 
-### 10.1 Protocole & transparence méthodologique
-- **Script reproductible** : [`eval/benchmark_darpa_usgs.py`](../eval/benchmark_darpa_usgs.py) + lanceur autonome [`scripts/runpod_darpa_bench.sh`](../scripts/runpod_darpa_bench.sh) (exécuté sur **RunPod NVIDIA L4 Secure**, pod `gff1buev9iib67`, auto-supprimé proprement en `8.5 min`, coût `~$0.10`, `pods=[]`, `$0.00/h`).
-- **Métriques officielles ré-implémentées à l'identique** :
-  1. **DARPA AI4CMA Line/Fault F1** (`DARPA-CRITICALMAAS/uiuc-validation/usgs_grading_metric.py`) : appariement glouton 1-à-1 par distance euclidienne croissante dans un rayon `0.25 %` de la diagonale (`~1.8 px` sur tuile `512×512`), pondéré par `1 - d / diagonale` (accéléré via `scipy.spatial.cKDTree`).
-  2. **DIGMAPPER `LDTR` Correctness / Completeness** (`arXiv:2506.16006v1`) : précision (`Correctness`), rappel (`Completeness`) et `F1` à tolérance `3 px` et `5 px`.
-  3. **DARPA / UIUC Polygon F1 & IoU** : pour `GeoRas2Vec` (**segmentation d'instances *zero-prompt*, sans légende**), chaque instance prédite est associée à sa classe GT majoritaire (*oracle d'étiquetage*, mesurant la **qualité géométrique pure** de découpe des frontières).
-- **Note d'honnêteté scientifique (critique pour un jury / preprint EarthArXiv)** :
-  - Les systèmes DARPA (`Goldman et al. 2025`, `LOAM 2023`, `DIGMAPPER TOPAZ 2025`) sont **guidés par prompt de légende** (*prompt-based* : ils reçoivent un crop de chaque légende et ré-exécutent le modèle pour chaque unité — jusqu'à 100+ passes/carte, `~25 min/carte` sur T4).
-  - **`GeoRas2Vec v2.2`** est **100 % *zero-prompt*** (une seule passe extrait **tous** les polygones et **toutes** les failles en `0.37 s/tuile` sur L4, sans aucune légende). Sur les **failles/lignes**, la comparaison est **directe** ; sur les **polygones**, le score avec assignation oracle mesure une **borne supérieure géométrique** (hors mise en correspondance sémantique avec la légende).
-  - *Accès aux archives complètes ScienceBase* (`DOI: 10.5066/P9FXSPT1`, item `64c14e71d34e70357a329912`) : les archives `evaluation.tar.gz` (`3.34 GB`) et `Evaluation_Answer_Key.zip` (`71.9 MB`) exigent un compte Keycloak ScienceBase (`getS3DownloadUrl` `UNAUTHENTICATED`). L'échantillon public sans compte `test_data2.zip` (`56.7 MB`) a été inspecté (`AZ_Arivaca_1941`, `OG2.tif`), mais ne contient pas de masques GT binaires. L'évaluation chiffrée porte donc sur nos **`367` tuiles de test gelées** dont **`110` vrais scans géologiques jamais vus** (`GMNA / real` `30` + `BRGM-50k / real` `80`), notées avec **les métriques exactes DARPA/USGS & DIGMAPPER**.
+> [!IMPORTANT]
+> **3 réserves scientifiques obligatoires (à respecter strictement dans tout article / preprint EarthArXiv)** :
+> 1. **Pas les mêmes cartes que DARPA** : le score `0.543` (`GMNA / real`) vs `0.560` (médian Goldman & Graham Lederer 2025) n'est **pas** mesuré sur les mêmes cartes. On ne peut donc **pas** affirmer que `v2.2` « atteint ou bat » DARPA tant que le modèle n'a pas été évalué sur leur jeu d'évaluation officiel `evaluation.tar.gz` + `Evaluation_Answer_Key.zip` (qui nécessite un compte gratuit USGS ScienceBase). Les chiffres publiés ci-dessous servent uniquement de **repères indicatifs inter-datasets** avec la même formule de scoring.
+> 2. **Polygones (`0.924–0.932`) = qualité des contours uniquement (étiquettes oracle)** : pour calculer un F1 par unité géologique sans lire la légende, chaque polygone prédit a reçu l'étiquette de la classe majoritaire de la vérité terrain. Ce chiffre mesure donc **uniquement la précision géométrique des contours/frontières**, **pas** la reconnaissance sémantique des unités géologiques (contrairement à DARPA/LOAM/TOPAZ qui identifient chaque unité via la légende).
+> 3. **Temps d'exécution : tuile vs carte entière** : `0.37 s` est le temps d'inférence **par tuile `512×512`** (sur NVIDIA L4), tandis que les `~25 min` de `DIGMAPPER` portent sur **une carte entière** (`~10 000 × 10 000 px` sur T4, incluant découpage, légende, géoréférencement et vectorisation). Sur une carte entière `10 000 × 10 000 px` (≈ 676 tuiles à stride 384 + mutex watershed + vectorisation), le temps réel de `GeoRas2Vec v2.2` est à mesurer de bout en bout sur carte complète (estimation `~4–6 min` sur L4, soit un ordre de grandeur de ~4–6×, et non « 30× »).
 
-### 10.2 Failles / Polylignes : `GeoRas2Vec v2.2` vs `v0.8` vs Littérature DARPA / USGS
+### 10.1 Protocole complet & traçabilité (pour rédaction autonome de l'article)
+- **Code source exact** : [`eval/benchmark_darpa_usgs.py`](../eval/benchmark_darpa_usgs.py) + lanceur [`scripts/runpod_darpa_bench.sh`](../scripts/runpod_darpa_bench.sh) (branche `dev`, commit `1b5209e`).
+- **Infrastructure d'exécution** : RunPod Secure Cloud, `1× NVIDIA L4` (`24 GB VRAM`), pod `gff1buev9iib67`, durée totale `8.5 min`, coût `$0.10`, auto-supprimé (`pods=[]`, `$0.00/h`).
+- **Checkpoints comparés** :
+  - `GeoRas2Vec v0.8` : `PerfectWin/georas2vec-model/best_fp16.pt` (baseline publique).
+  - `GeoRas2Vec v2.2` : `PerfectWin/georas2vec-model/v2.2-proof/best_fp16.pt` (fine-tuné sur Mini-Dataset v3, seuils testés : `0.30` standard et `0.15` calibré uniquement sur validation `Manche 050`, zéro fuite test).
+- **Données réellement évaluées** : split `test` gelé de `tonywinter/georas2vec-v3-mini` (`test-00000.parquet`, `367` tuiles `512×512` jamais vues à l'entraînement), séparé strictement en :
+  - **`GMNA / real` (`30` tuiles)** : vrais scans papier 300 dpi de la *Geologic Map of North America* (GSA/USGS), avec vérité terrain vectorielle officielle.
+  - **`BRGM-50k / real` (`80` tuiles)** : vrais scans papier BRGM 1:50 000 du Calvados (`014`, série jamais vue en entraînement, fond topo très dense), avec vérité terrain vectorielle officielle BRGM.
+  - **`ALL REAL SCANS` (`110` tuiles)** : réunion stricte des `30` scans `GMNA` + `80` scans `BRGM-50k` (**0 % synthétique**).
+  - **`USGS synthetic` (`125` tuiles)** & **`TEST COMPLET` (`367` tuiles)** : rapportés séparément pour contrôle, jamais mélangés silencieusement avec les vrais scans.
+- **Statut du jeu officiel DARPA AI4CMA (`DOI: 10.5066/P9FXSPT1`, USGS ScienceBase item `64c14e71d34e70357a329912`)** :
+  - `evaluation.tar.gz` (`3.34 GB`) et `AI4CMA_Map_Feature_Extraction_Challenge_Evaluation_Answer_Key.zip` (`71.9 MB`) sont stockés en cloud ScienceBase et exigent une authentification Keycloak (`getS3DownloadUrl` renvoie `UNAUTHENTICATED`).
+  - `test_data2.zip` (`56.69 MB`, accessible sans compte) a été téléchargé et inspecté sur RunPod US : il contient 2 cartes (`AZ_Arivaca_314329_1941_62500_geo_mosaic.tif`, `OG2.tif`) et leurs JSON de légendes, **mais aucun masque binaire de vérité terrain** (`*_poly.tif` / `*_line.tif`).
+- **Formules exactes implémentées** :
+  1. **DARPA AI4CMA Line F1** (ré-implémentation vectorisée `cKDTree` de `DARPA-CRITICALMAAS/uiuc-validation/usgs_grading_metric.py`) : appariement glouton 1-à-1 par distance euclidienne croissante dans un rayon `min_valid_range = 0.25 %` de la diagonale (`~1.8 px` sur tuile `512×512`), pondéré par `1 - d / diagonale`.
+  2. **DIGMAPPER `LDTR` Correctness / Completeness** (`arXiv:2506.16006v1`, Duan et al. 2025) : précision (`Correctness`), rappel (`Completeness`) et `F1` avec dilatation disque de rayon `3 px` et `5 px`.
+  3. **Contour Polygon F1 / IoU (oracle label)** : chaque instance prédite par `SE.mws(aff, min_size=20)` reçoit l'étiquette de la classe GT majoritaire qui la recouvre, puis calcul du `F1` et `IoU` médian par unité géologique (`≥ 20 px`).
 
-| Système / Jeu de test | Mode | DARPA Line F1 médian (`~1.8 px`) | LDTR Correctness (`3 px`) | LDTR Completeness (`3 px`) | LDTR F1 médian (`3 px`) | LDTR F1 moyen (`5 px`) |
-|---|---|---:|---:|---:|---:|---:|
-| **Goldman & Graham Lederer (2025)** *(DARPA AI4CMA)* | Prompt-based | **`0.560`** | — | — | — | — |
-| **DIGMAPPER `LDTR` (2025)** *(Excellent / Good / Fair)* | Graph Transformer | — | `0.88 / 0.73 / 0.40` | `0.95 / 0.93 / 0.24` | — | — |
-| `GeoRas2Vec v0.8` — `GMNA / real` (`30` scans) | Zero-prompt (`0.30`) | `0.206` | `0.908` | `0.386` | `0.532` | `0.634` |
-| **`GeoRas2Vec v2.2`** — **`GMNA / real`** (`30` scans) | **Zero-prompt (`0.30`)** | **`0.543`** *(+33.7 pts)* | **`0.846`** | **`0.868`** | **`0.941`** | **`0.892`** |
-| `GeoRas2Vec v0.8` — `BRGM-50k / real` (`80` scans) | Zero-prompt (`0.30`) | `0.000` | `0.378` | `0.193` | `0.000` | `0.266` |
-| **`GeoRas2Vec v2.2`** — **`BRGM-50k / real`** (`80` scans) | **Zero-prompt (cal `0.15`)** | **`0.323`** *(+32.3 pts)* | **`0.765`** | **`0.481`** | **`0.636`** | **`0.621`** |
-| **`GeoRas2Vec v2.2`** — **`ALL REAL SCANS`** (`110` scans) | **Zero-prompt (cal `0.15`)** | **`0.367`** *(vs `0.054` v0.8)* | **`0.784`** | **`0.606`** | **`0.767`** | **`0.705`** |
-| **`GeoRas2Vec v2.2`** — **`TEST COMPLET`** (`367` tuiles) | **Zero-prompt (`0.30` / `0.15`)** | **`0.738` / `0.705`** | **`0.880` / `0.884`** | **`0.853` / `0.885`** | **`0.957` / `0.956`** | **`0.867` / `0.894`** |
+### 10.2 Failles / Polylignes : `v0.8` vs `v2.2` sur nos vrais scans + repères indicatifs littérature
 
-### 10.3 Polygones : `GeoRas2Vec v2.2` (*zero-prompt*, découpe géométrique) vs Littérature (*prompt-based*)
+| Jeu de test / Référence | Domaine | Mode | DARPA Line F1 (`~1.8 px`) | LDTR Correctness (`3 px`) | LDTR Completeness (`3 px`) | LDTR F1 médian (`3 px`) | LDTR F1 moyen (`5 px`) |
+|---|---|---|---:|---:|---:|---:|---:|
+| *Repère publié : Goldman & Lederer (2025, DOI 10.1016/j.acags.2025.100274)* | *Cartes DARPA AI4CMA (différentes)* | *Prompt-based* | *`0.560`* | *—* | *—* | *—* | *—* |
+| *Repère publié : DIGMAPPER `LDTR` (2025, arXiv:2506.16006v1)* | *10 cartes DARPA (Exc. / Good / Fair)* | *Graph Transformer* | *—* | *`0.88 / 0.73 / 0.40`* | *`0.95 / 0.93 / 0.24`* | *—* | *—* |
+| `GeoRas2Vec v0.8` — `GMNA / real` (`30` tuiles) | **Vrais scans** | Zero-prompt (`0.30`) | `0.206` | `0.908` | `0.386` | `0.532` | `0.634` |
+| **`GeoRas2Vec v2.2`** — **`GMNA / real`** (`30` tuiles) | **Vrais scans** | **Zero-prompt (`0.30`)** | **`0.543`** *(+33.7 pts)* | **`0.846`** | **`0.868`** | **`0.941`** | **`0.892`** |
+| `GeoRas2Vec v0.8` — `BRGM-50k / real` (`80` tuiles) | **Vrais scans** | Zero-prompt (`0.30`) | `0.000` | `0.378` | `0.193` | `0.000` | `0.266` |
+| **`GeoRas2Vec v2.2`** — **`BRGM-50k / real`** (`80` tuiles) | **Vrais scans** | **Zero-prompt (cal `0.15`)** | **`0.323`** *(+32.3 pts)* | **`0.765`** | **`0.481`** | **`0.636`** | **`0.621`** |
+| **`GeoRas2Vec v2.2`** — **`ALL REAL SCANS`** (`110` tuiles) | **Vrais scans (0% synth.)** | **Zero-prompt (cal `0.15`)** | **`0.367`** *(v0.8: `0.054`)* | **`0.784`** | **`0.606`** | **`0.767`** | **`0.705`** |
+| `GeoRas2Vec v2.2` — `TEST COMPLET` (`367` tuiles) | Mixte (110 réels + 257 synth.) | Zero-prompt (`0.30` / `0.15`) | `0.738` / `0.705` | `0.880` / `0.884` | `0.853` / `0.885` | `0.957` / `0.956` | `0.867` / `0.894` |
 
-| Système / Jeu de test | Paradigme | Poly F1 médian | Poly IoU médian | `ARAND` | `Surface` |
+### 10.3 Polygones : qualité géométrique des contours (`oracle label`, hors reconnaissance d'unités)
+
+| Jeu de test / Référence | Ce qui est mesuré | Poly F1 médian | Poly IoU médian | `ARAND` *(↓ meilleur)* | `Surface` |
 |---|---|---:|---:|---:|---:|
-| **Goldman & Graham Lederer (2025)** *(DARPA AI4CMA)* | Prompt-based (avec légende) | `0.770` | — | — | — |
-| **LOAM (Lin et al., ACM SIGSPATIAL 2023)** | Prompt-based (avec légende) | `0.809` | — | — | — |
-| **DIGMAPPER `TOPAZ` (2025)** *(Exc. / Good / Fair)* | Prompt-based (LayoutLMv3 + GPT-4o) | `0.98 / 0.77 / 0.28` | `0.95 / 0.63 / 0.17` | — | — |
-| **`GeoRas2Vec v2.2`** — **`GMNA / real`** (`30` scans) | **Zero-prompt (oracle label)** | **`0.929`** | **`0.868`** | `0.082` | `95,7 %` |
-| **`GeoRas2Vec v2.2`** — **`BRGM-50k / real`** (`80` scans) | **Zero-prompt (oracle label)** | **`0.924`** | **`0.859`** | `0.136` | `86,5 %` |
-| **`GeoRas2Vec v2.2`** — **`TEST COMPLET`** (`367` tuiles) | **Zero-prompt (oracle label)** | **`0.932`** | **`0.873`** | **`0.116`** | **`90,0 %`** |
+| *Repère publié : Goldman & Lederer (2025)* | *Reconnaissance d'unités (prompt-based, cartes DARPA)* | *`0.770`* | *—* | *—* | *—* |
+| *Repère publié : LOAM (ACM SIGSPATIAL 2023)* | *Reconnaissance d'unités (prompt-based, cartes DARPA)* | *`0.809`* | *—* | *—* | *—* |
+| *Repère publié : DIGMAPPER `TOPAZ` (2025)* | *Reconnaissance d'unités (Exc. / Good / Fair, cartes DARPA)* | *`0.98 / 0.77 / 0.28`* | *`0.95 / 0.63 / 0.17`* | *—* | *—* |
+| **`GeoRas2Vec v2.2`** — **`GMNA / real`** (`30` vrais scans) | **Contours uniquement (zero-prompt + oracle label)** | **`0.929`** | **`0.868`** | `0.082` | `95,7 %` |
+| **`GeoRas2Vec v2.2`** — **`BRGM-50k / real`** (`80` vrais scans) | **Contours uniquement (zero-prompt + oracle label)** | **`0.924`** | **`0.859`** | `0.136` | `86,5 %` |
+| **`GeoRas2Vec v2.2`** — **`ALL REAL SCANS`** (`110` vrais scans) | **Contours uniquement (zero-prompt + oracle label)** | **`0.926`** | **`0.862`** | `0.121` | `89,0 %` |
+| `GeoRas2Vec v2.2` — `TEST COMPLET` (`367` tuiles mixtes) | Contours uniquement (zero-prompt + oracle label) | `0.932` | `0.873` | `0.116` | `90,0 %` |
 
-### 10.4 Verdict pour un preprint EarthArXiv
-**Oui, il y a déjà une contribution scientifique claire et défendable pour un preprint EarthArXiv**, à condition de **positionner l'angle honnêtement** :
-1. **L'angle fort** : *"Zero-Prompt Joint Geologic Map Polygon & Fault Vectorization via Relational Lab Affinities and Strip-Attention clDice (`GeoRas2Vec v2.2`)"* — une seule passe GPU (`0.37 s/tuile`, ~30× plus rapide que les pipelines multi-passes *prompt-based*), qui atteint **sur vrais scans** le niveau **Good/Excellent de DIGMAPPER LDTR** sur `GMNA` (`Corr 0.85 / Comp 0.87 / F1 0.94`), dépasse nettement **DIGMAPPER Fair** sur les scans anciens complexes `BRGM-50k` (`Corr 0.77 / Comp 0.48 / F1 0.64`), et découpe les polygones à **`> 0.92` F1 médian géométrique sans aucune légende**.
-2. **La condition pour un papier béton (sans aucune faille face aux reviewers)** : si l'utilisateur crée un compte gratuit USGS ScienceBase pour débloquer `evaluation.tar.gz` + `Evaluation_Answer_Key.zip`, on pourra ajouter un **tableau complémentaire sur les cartes exactes du concours DARPA AI4CMA** ; et ajouter **Arkheox RiX Phase 1** (`100 % ST_IsValid` topologique) renforcera encore l'apport SIG/vectoriel du papier.
+### 10.4 Ce qu'il reste à faire avant soumission EarthArXiv
+1. **Évaluation sur cartes communes exactes** : créer un compte gratuit USGS ScienceBase pour télécharger `evaluation.tar.gz` + `Evaluation_Answer_Key.zip` et lancer `eval/benchmark_darpa_usgs.py --darpa-dir ...` dessus (comparaison 100 % sur les mêmes cartes).
+2. **Benchmark de vitesse sur carte entière** : chronométrer le pipeline complet (inférence tuilée Hann 2D + mutex watershed + vectorisation GeoPackage) sur une feuille complète `~10 000 × 10 000 px` afin de comparer honnêtement au `~25 min/carte` de DIGMAPPER.
+3. **Passage à l'échelle du dataset (`×5 → ×10`)** : diversifier les vrais scans multi-pays / multi-instituts (BRGM, USGS, BGS, BGR, etc.) et entraîner le modèle final avant publication.
 
-Fichiers archivés dans [`docs/results_benchmark_darpa/`](results_benchmark_darpa/) et sur Hugging Face (`PerfectWin/georas2vec-model/darpa-benchmark/`).
+Fichiers bruts archivés dans [`docs/results_benchmark_darpa/`](results_benchmark_darpa/) et sur Hugging Face (`PerfectWin/georas2vec-model/darpa-benchmark/`).
+
 
 
