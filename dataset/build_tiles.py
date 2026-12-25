@@ -169,7 +169,7 @@ def printed_code(code, sgmc=""):
     if sgmc and re.search(r"[^A-Za-z0-9]", code):
         code = re.sub("CA", "Є", str(sgmc).split(";")[0].replace("PA", "IP"))
     code = re.sub(r"[*;]+", "", code)
-    code = re.sub(r"(_[a-z]?|\.[a-z]{1,2}_?)$", "", code)
+    code = re.sub(r"(_[a-z]*|\.[a-z]{1,2}_?)$", "", code)
     return "" if code.lower() in ("none", "nan", "playa", "?") else code
 
 
