@@ -1,11 +1,8 @@
-"""Lanceur sécurisé d'un pod RunPod auto-destructible pour le test de preuve GeoRas2Vec v2.1.
+"""Lanceur sécurisé RunPod utilisant les RunPod Secrets ({{ RUNPOD_SECRET_* }}).
 
-Sécurité :
-  - Lit `RUNPOD_API_KEY` et `HF_TOKEN` depuis l'environnement sans JAMAIS les afficher.
-  - Les transmet uniquement via le champ chiffré `env` de RunPod.
-  - `volumeInGb=0` (aucun coût de stockage résiduel après suppression automatique).
-  - Coupe-circuit strict intégré (`MAX_RUNTIME_SEC=7200`, soit 2h00 max).
-  - Évite l'hôte Community `NVIDIA RTX A4500` instable en priorisant Secure Cloud / RTX 4090.
+Modes :
+  --mode selftest : lance un pod max 3 min qui vérifie HF/Kaggle/RunPod puis S'AUTO-DÉTRUIT.
+  --mode v22      : lance le fine-tuning GeoRas2Vec v2.2 (2 500 pas depuis v2.1) + eval 367 tuiles + auto-destruction.
 """
 import argparse
 import json
@@ -13,29 +10,23 @@ import os
 import sys
 import urllib.request
 
-GPU_CANDIDATES = [
-    ("NVIDIA RTX A4500", "SECURE", 0.25),
+GPU_CANDIDATES_FAST = [
+    ("NVIDIA GeForce RTX 4090", "COMMUNITY", 0.34),
+    ("NVIDIA GeForce RTX 3090", "COMMUNITY", 0.22),
+    ("NVIDIA RTX A5000", "SECURE", 0.27),
+    ("NVIDIA RTX 4000 Ada Generation", "SECURE", 0.28),
+    ("NVIDIA A40", "COMMUNITY", 0.35),
+]
+
+GPU_CANDIDATES_CHEAP = [
+    ("NVIDIA RTX A4000", "COMMUNITY", 0.17),
     ("NVIDIA RTX A5000", "SECURE", 0.27),
     ("NVIDIA RTX 4000 Ada Generation", "SECURE", 0.28),
     ("NVIDIA GeForce RTX 4090", "COMMUNITY", 0.34),
     ("NVIDIA A40", "COMMUNITY", 0.35),
 ]
 
-PRIMARY_IMAGE = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
-PRIMARY_CUDA_VERSIONS = ["12.4", "12.5", "12.6", "12.7", "12.8"]
-PRIMARY_DOCKER_ARGS = (
-    'bash -c "mkdir -p /workspace && rm -rf /workspace/georas2vec '
-    '&& git clone --depth 1 https://github.com/PerfectWin7777/georas2vec.git /workspace/georas2vec '
-    '&& bash /workspace/georas2vec/scripts/runpod_proof_v21.sh"'
-)
-
-FALLBACK_IMAGE = "pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime"
-FALLBACK_DOCKER_ARGS = (
-    'bash -c "apt-get update -qq && apt-get install -y -qq git ca-certificates '
-    '&& mkdir -p /workspace && rm -rf /workspace/georas2vec '
-    '&& git clone --depth 1 https://github.com/PerfectWin7777/georas2vec.git /workspace/georas2vec '
-    '&& bash /workspace/georas2vec/scripts/runpod_proof_v21.sh"'
-)
+IMAGE_NAME = "pytorch/pytorch:2.4.1-cuda12.1-cudnn9-runtime"
 
 MUTATION = """
 mutation($input: PodFindAndDeployOnDemandInput!) {
@@ -50,24 +41,51 @@ mutation($input: PodFindAndDeployOnDemandInput!) {
 """
 
 
-def try_deploy(rp_key, env_list, image_name, allowed_cuda, docker_args):
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["selftest", "v22"], default="selftest")
+    ap.add_argument("--branch", default="dev")
+    ap.add_argument("--max-sec", type=int, default=3600)
+    args = ap.parse_args()
+
+    rp_key = os.environ.get("RUNPOD_API_KEY")
+    if not rp_key:
+        raise SystemExit("RUNPOD_API_KEY must be set in environment to launch the pod.")
+
+    script_rel = "scripts/runpod_selftest.sh" if args.mode == "selftest" else "scripts/runpod_v22.sh"
+    pod_name = "georas2vec-selftest-3m" if args.mode == "selftest" else "georas2vec-v22-train"
+    candidates = GPU_CANDIDATES_CHEAP if args.mode == "selftest" else GPU_CANDIDATES_FAST
+
+    docker_args = (
+        f'bash -c "apt-get update -qq && apt-get install -y -qq git ca-certificates '
+        f'&& mkdir -p /workspace && rm -rf /workspace/georas2vec '
+        f'&& git clone --depth 1 -b {args.branch} https://github.com/PerfectWin7777/georas2vec.git /workspace/georas2vec '
+        f'&& bash /workspace/georas2vec/{script_rel}"'
+    )
+
+    env_list = [
+        {"key": "HF_TOKEN", "value": "{{ RUNPOD_SECRET_HF_TOKEN }}"},
+        {"key": "RUNPOD_API_KEY", "value": "{{ RUNPOD_SECRET_RP_API_KEY }}"},
+        {"key": "KAGGLE_KEY", "value": "{{ RUNPOD_SECRET_KAGGLE_KEY }}"},
+        {"key": "KAGGLE_USER_NAME", "value": "{{ RUNPOD_SECRET_KAGGLE_USER_NAME }}"},
+        {"key": "MAX_RUNTIME_SEC", "value": str(args.max_sec)},
+    ]
+
     errors = []
-    for gpu_id, cloud_type, est_price in GPU_CANDIDATES:
+    for gpu_id, cloud_type, est_price in candidates:
         inp = {
             "cloudType": cloud_type,
             "gpuCount": 1,
             "volumeInGb": 0,
-            "containerDiskInGb": 45,
+            "containerDiskInGb": 30 if args.mode == "selftest" else 45,
             "minVcpuCount": 4,
             "minMemoryInGb": 16,
             "gpuTypeId": gpu_id,
-            "name": "georas2vec-v21-proof",
-            "imageName": image_name,
+            "name": pod_name,
+            "imageName": IMAGE_NAME,
             "dockerArgs": docker_args,
             "env": env_list,
         }
-        if allowed_cuda:
-            inp["allowedCudaVersions"] = allowed_cuda
         req = urllib.request.Request(
             "https://api.runpod.io/graphql",
             data=json.dumps({"query": MUTATION, "variables": {"input": inp}}).encode("utf-8"),
@@ -81,73 +99,35 @@ def try_deploy(rp_key, env_list, image_name, allowed_cuda, docker_args):
             with urllib.request.urlopen(req, timeout=30) as r:
                 resp = json.loads(r.read().decode("utf-8"))
         except Exception as e:
-            errors.append(f"{gpu_id} ({cloud_type}, {image_name}): HTTP/network error: {e}")
+            errors.append(f"{gpu_id} ({cloud_type}): HTTP/network error: {e}")
             continue
 
         if resp.get("errors"):
             msg = "; ".join(str(er.get("message", er)) for er in resp["errors"])
-            errors.append(f"{gpu_id} ({cloud_type}, {image_name}): {msg}")
+            errors.append(f"{gpu_id} ({cloud_type}): {msg}")
             continue
 
         pod = (resp.get("data") or {}).get("podFindAndDeployOnDemand")
         if pod and pod.get("id"):
             cost = float(pod.get("costPerHr") or est_price)
             machine = pod.get("machine") or {}
-            return {
+            print(json.dumps({
                 "pod_id": pod["id"],
                 "name": pod["name"],
+                "mode": args.mode,
                 "status": pod["desiredStatus"],
                 "gpu_type": gpu_id,
                 "cloud_type": cloud_type,
                 "host_id": machine.get("podHostId"),
-                "image": image_name,
-                "allowed_cuda": allowed_cuda,
                 "cost_per_hr": cost,
-                "max_cap_2h00_usd": round(cost * 2.0, 2),
                 "console_url": "https://www.runpod.io/console/pods",
-            }, errors
-
-        errors.append(f"{gpu_id} ({cloud_type}, {image_name}): empty pod response")
-    return None, errors
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--image",
-        choices=["auto", "primary", "fallback"],
-        default="primary",
-        help="Image profile: primary (runpod CUDA 12.4), fallback (pytorch CUDA 12.1), or auto.",
-    )
-    args = parser.parse_args()
-
-    rp_key = os.environ.get("RUNPOD_API_KEY")
-    hf_tok = os.environ.get("HF_TOKEN")
-    if not rp_key or not hf_tok:
-        raise SystemExit("RUNPOD_API_KEY and HF_TOKEN must be set in environment.")
-
-    env_list = [
-        {"key": "HF_TOKEN", "value": hf_tok},
-        {"key": "RUNPOD_API_KEY", "value": rp_key},
-        {"key": "MAX_RUNTIME_SEC", "value": "7200"},
-    ]
-
-    profiles = []
-    if args.image in ("auto", "primary"):
-        profiles.append((PRIMARY_IMAGE, PRIMARY_CUDA_VERSIONS, PRIMARY_DOCKER_ARGS))
-    if args.image in ("auto", "fallback"):
-        profiles.append((FALLBACK_IMAGE, None, FALLBACK_DOCKER_ARGS))
-
-    all_errors = []
-    for img, cuda_vers, dargs in profiles:
-        result, errs = try_deploy(rp_key, env_list, img, cuda_vers, dargs)
-        all_errors.extend(errs)
-        if result:
-            print(json.dumps(result, indent=2))
+            }, indent=2))
             return
 
+        errors.append(f"{gpu_id} ({cloud_type}): empty pod response")
+
     print("FAILED to deploy on all GPU candidates:", file=sys.stderr)
-    for err in all_errors:
+    for err in errors:
         print("  -", err, file=sys.stderr)
     raise SystemExit(1)
 
