@@ -217,6 +217,55 @@ The code that builds the tiles is in [`dataset/`](dataset/).
 
 ![Dataset thumbnails](docs/img/dataset_thumbnails.png)
 
+## Synthetic map generator: near-real scanned maps
+
+Real scans with a matching official vector map are rare. GeoRas2Vec includes its own generator: it takes **any
+geological vector map** and produces the scan a paper copy of it would have given, with pixel-exact ground truth.
+
+![Real BRGM scan, new generator, previous generator](docs/img/synthetic_vs_real.jpg)
+
+<sub>Calvados, 1:50 000. Left: the real BRGM scan. Centre: the new generator, from the official vector data of the
+same place. Right: the previous generator. Colours differ on purpose: every tile is a new "edition" of the map. Scans © BRGM.</sub>
+
+The map is not drawn and then filtered. It is **printed ink by ink, then scanned**:
+
+- **printing**: translucent inks, halftone screens, slight misregistration between plates, paper grain, ageing, folds;
+- **geology**: unit colours measured on 201 real sheets of the training split, patterns, contacts, faults with teeth,
+  unit codes with leader lines, dips;
+- **topographic base**: real IGN data in France, real terrain elsewhere, procedural relief when offline;
+- **scanner**: blur, sharpening, correlated noise, 8-bit palettes, JPEG;
+- **ground truth**: unit instances, faults, clean colour plate, seven ink masks, position of every printed text. The
+  black plate is never shifted, and a boundary that cannot be seen by its colours always gets a printed line.
+
+How close is it? Measured on 64 tiles of the Calvados sheets never looked at before the measurement. The renderer was
+tuned on two other departments; an earlier, separate Calvados batch had revealed three defects, fixed beforehand.
+
+| | real vs real | **new generator** | previous generator |
+|---|---|---|---|
+| distance to real scans (KID, 0 = same distribution) | 0.36 | **2.8** | 115.8 |
+| mean gap over 19 physical statistics (in real IQR) | – | **0.38** | 3.26 |
+| classifier on physical statistics (50 % = cannot tell) | 46 % | **85 %** | 100 % |
+| classifier on deep features (50 % = cannot tell) | 50 % | **98 %** | 100 % |
+
+**Not identical yet**: a classifier trained for this task still recognises the synthetic tiles, mostly from the
+content of the topographic base. The effect on the trained network has not been measured yet, and the published
+datasets were built before this generator.
+
+```python
+import sys; sys.path.insert(0, "dataset")
+import geopandas as gpd, numpy as np, build_tiles as G
+
+g = gpd.read_file("units.gpkg").to_crs("EPSG:3857")                  # any polygons with a code, an age and a lithology
+units, table = G.build_units(g, "code", "code", "age", "lithology")
+src = G.Source("my-map", "Europe", units, table, faults=None, px_range=(50, 50))
+x0, y0, x1, y1 = g.total_bounds
+image, instances, unit_ids, faults, meta = G.tile_from_window(src, x0, y1, px=50, rng=np.random.default_rng(0))
+```
+
+`image` is a 512 × 512 scan and `instances` its ground truth; another seed gives another edition. Allow a few seconds
+per tile and per core. Compare your own tiles with real scans using `dataset/verify_realism.py`. Method, measurements
+and limits: [`docs/SYNTHETIC_GENERATOR.md`](docs/SYNTHETIC_GENERATOR.md) (in French).
+
 ## Repository layout
 
 | folder | content |
