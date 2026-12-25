@@ -122,40 +122,54 @@ def apply_v4_regime(rgb: np.ndarray, inst: np.ndarray, flt: np.ndarray, rng: ran
 # =====================================================================
 
 MACROSTRAT_REGIONS = [
-    # AFRIQUE (zoom 7 & 8 pour générer >6 000 tuiles variées)
-    ("Africa-SouthAfrica", "Africa", 8, 17.5, -34.2, 31.5, -22.5),
-    ("Africa-Morocco", "Africa", 8, -9.5, 29.0, -2.0, 35.5),
-    ("Africa-Ethiopia", "Africa", 7, 35.0, 4.5, 43.0, 14.5),
-    ("Africa-Cameroon", "Africa", 7, 8.5, 2.0, 16.0, 12.0),
-    ("Africa-Madagascar", "Africa", 7, 43.5, -25.0, 50.0, -12.5),
-    ("Africa-Namibia", "Africa", 7, 14.0, -28.0, 20.5, -18.0),
-    ("Africa-EastRift", "Africa", 7, 29.0, -8.0, 38.0, 2.0),
-    # ASIE
-    ("Asia-Japan", "Asia", 8, 130.0, 31.5, 141.5, 43.5),
-    ("Asia-Himalaya", "Asia", 8, 74.0, 26.5, 92.0, 35.5),
-    ("Asia-Indonesia", "Asia", 7, 105.0, -8.5, 122.0, 1.5),
-    ("Asia-Oman-Iran", "Asia", 8, 51.0, 21.5, 60.0, 33.0),
-    ("Asia-Turkey", "Asia", 8, 26.5, 36.5, 42.0, 41.5),
-    # AMÉRIQUE DU SUD
-    ("SA-Andes-Peru", "SouthAmerica", 8, -79.5, -18.0, -69.0, -5.0),
-    ("SA-Andes-Chile", "SouthAmerica", 8, -73.5, -40.0, -66.5, -18.5),
-    ("SA-Brazil-SE", "SouthAmerica", 8, -49.0, -25.0, -39.5, -13.0),
-    ("SA-Colombia", "SouthAmerica", 8, -77.5, 1.0, -72.0, 10.5),
-    # EUROPE (hors France déjà couverte par BRGM 1:50k)
-    ("EU-Alps", "Europe", 8, 6.0, 45.2, 15.5, 47.8),
-    ("EU-Iberia", "Europe", 8, -8.5, 36.5, 1.5, 43.5),
+    # AFRIQUE (z=9 sur Afrique du Sud haute-résolution + z=8 sur 10 grandes ceintures géologiques)
+    ("Africa-SouthAfrica", "Africa", 9, 17.5, -34.2, 31.5, -22.5),
+    ("Africa-Morocco", "Africa", 8, -10.5, 27.5, -1.5, 35.5),
+    ("Africa-Algeria-Atlas", "Africa", 8, -1.5, 31.0, 10.5, 36.8),
+    ("Africa-Ethiopia", "Africa", 8, 34.0, 4.0, 44.0, 15.0),
+    ("Africa-Cameroon", "Africa", 8, 8.5, 1.8, 16.5, 12.5),
+    ("Africa-Madagascar", "Africa", 8, 43.2, -25.5, 50.5, -12.0),
+    ("Africa-Namibia", "Africa", 8, 13.5, -28.5, 21.0, -17.5),
+    ("Africa-EastRift", "Africa", 8, 28.5, -10.0, 39.5, 2.5),
+    ("Africa-Egypt-RedSea", "Africa", 8, 31.0, 22.0, 36.5, 30.0),
+    ("Africa-Zimbabwe-Zambia", "Africa", 8, 25.0, -22.0, 33.5, -10.5),
+    ("Africa-WestAfrica", "Africa", 8, -12.0, 5.0, 4.0, 15.0),
+    # ASIE (z=9 sur Japon/Oman-Iran + z=8 sur grandes chaînes asiatiques)
+    ("Asia-Japan", "Asia", 9, 130.0, 31.5, 141.5, 43.5),
+    ("Asia-Oman-Iran", "Asia", 9, 51.0, 21.5, 60.0, 33.0),
+    ("Asia-Himalaya", "Asia", 8, 72.0, 26.0, 94.0, 36.5),
+    ("Asia-Turkey", "Asia", 8, 26.0, 36.0, 44.0, 42.0),
+    ("Asia-Indonesia", "Asia", 8, 105.0, -8.8, 123.0, 2.0),
+    ("Asia-ArabianShield", "Asia", 8, 36.0, 15.0, 46.0, 28.0),
+    ("Asia-India-Deccan", "Asia", 8, 72.5, 10.0, 84.0, 24.5),
+    ("Asia-China-Sichuan", "Asia", 8, 98.0, 24.0, 112.0, 34.0),
+    # AMÉRIQUE DU SUD (z=9 sur Colombie + z=8 sur Andes/Brésil/Patagonie)
+    ("SA-Colombia", "SouthAmerica", 9, -77.5, 1.0, -72.0, 10.5),
+    ("SA-Andes-Peru", "SouthAmerica", 8, -81.0, -18.5, -68.5, -3.5),
+    ("SA-Andes-Chile", "SouthAmerica", 8, -74.0, -44.0, -66.5, -18.5),
+    ("SA-Brazil-SE", "SouthAmerica", 8, -51.0, -26.5, -39.0, -11.5),
+    ("SA-Brazil-NE", "SouthAmerica", 8, -45.0, -11.5, -35.0, -2.5),
+    ("SA-Bolivia-Altiplano", "SouthAmerica", 8, -69.5, -22.5, -60.0, -11.5),
+    ("SA-Argentina-Patagonia", "SouthAmerica", 8, -71.5, -48.0, -63.0, -32.0),
+    # EUROPE (hors France déjà couverte par BRGM 1:50k ; z=9 haute résolution)
+    ("EU-Alps", "Europe", 9, 6.0, 45.2, 15.5, 47.8),
+    ("EU-Iberia", "Europe", 9, -8.5, 36.5, 1.5, 43.5),
+    ("EU-UK", "Europe", 9, -5.5, 50.2, 1.0, 58.2),
+    ("EU-Norway", "Europe", 9, 5.0, 58.5, 16.0, 68.5),
     ("EU-Italy", "Europe", 8, 8.5, 37.5, 16.5, 45.5),
-    ("EU-UK", "Europe", 8, -5.5, 50.2, 1.0, 58.2),
-    ("EU-Norway", "Europe", 8, 5.0, 58.5, 16.0, 68.5),
-    # OCÉANIE
-    ("OC-Australia-WA", "Oceania", 8, 114.5, -34.5, 125.0, -20.0),
-    ("OC-Australia-East", "Oceania", 8, 141.0, -38.0, 153.0, -18.0),
-    ("OC-NewZealand", "Oceania", 8, 167.0, -46.2, 178.0, -35.0),
-    # AMÉRIQUE DU NORD (hors 6 États USGS)
-    ("NA-Canada-West", "NorthAmerica", 8, -128.0, 49.0, -114.0, 58.5),
-    ("NA-Canada-Shield", "NorthAmerica", 8, -84.0, 45.5, -68.0, 53.0),
-    ("NA-Mexico", "NorthAmerica", 8, -106.5, 16.5, -96.0, 26.5),
-    ("NA-Alaska", "NorthAmerica", 8, -154.0, 59.5, -140.0, 66.5),
+    ("EU-Germany-Bohemia", "Europe", 8, 7.5, 47.8, 17.5, 53.5),
+    ("EU-Greece-Balkans", "Europe", 8, 18.0, 36.5, 26.5, 43.5),
+    # OCÉANIE (z=9 haute résolution sur Australie + Nouvelle-Zélande)
+    ("OC-Australia-WA", "Oceania", 9, 114.5, -34.5, 125.0, -20.0),
+    ("OC-Australia-East", "Oceania", 9, 141.0, -38.0, 153.0, -18.0),
+    ("OC-NewZealand", "Oceania", 9, 167.0, -46.2, 178.0, -35.0),
+    ("OC-Australia-Central", "Oceania", 8, 128.0, -31.0, 140.5, -18.0),
+    # AMÉRIQUE DU NORD (hors 6 États USGS ; z=9 haute résolution)
+    ("NA-Canada-West", "NorthAmerica", 9, -128.0, 49.0, -114.0, 58.5),
+    ("NA-Mexico", "NorthAmerica", 9, -106.5, 16.5, -96.0, 26.5),
+    ("NA-Alaska", "NorthAmerica", 9, -154.0, 59.5, -140.0, 66.5),
+    ("NA-US-Appalachians", "NorthAmerica", 9, -84.0, 34.0, -74.0, 42.5),
+    ("NA-Canada-Shield", "NorthAmerica", 8, -86.0, 45.0, -66.0, 54.0),
 ]
 
 
@@ -520,7 +534,7 @@ def build_hf_v1_pillar(out_dir: Path, train_aug_copies: int = 2, workers: int = 
         print("[SKIP] hf_v1 pillar already done", flush=True)
         return
 
-    tok = os.environ.get("HF_TOKEN")
+    tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_WRITE_TOKEN")
     api = HfApi(token=tok)
     files = api.list_repo_files("PerfectWin/georas2vec", repo_type="dataset")
     pq_files = sorted(f for f in files if f.endswith(".parquet"))
@@ -576,6 +590,24 @@ def build_hf_v1_pillar(out_dir: Path, train_aug_copies: int = 2, workers: int = 
 # 4. MERGE PAR SHARDS (1 000 TUILES) + UPLOAD PROGRESSIF HUGGING FACE
 # =====================================================================
 
+def _save_visual_qc_sheet(samples: list, out_path: Path):
+    """Génère une planche 4x4 (16 tuiles variées) pour inspection visuelle directe (règle d'or)."""
+    if not samples:
+        return
+    cols, rows = 4, 4
+    cell = 256
+    canvas = Image.new("RGB", (cols * cell, rows * (cell + 26)), (24, 24, 28))
+    draw = ImageDraw.Draw(canvas)
+    for idx, s in enumerate(samples[: cols * rows]):
+        r, c = divmod(idx, cols)
+        im = Image.open(io.BytesIO(s["image"])).convert("RGB").resize((cell, cell), Image.BILINEAR)
+        x0, y0 = c * cell, r * (cell + 26)
+        canvas.paste(im, (x0, y0 + 26))
+        lbl = f"{s['continent'][:6]}|{s['kind'][:4]}|{s['regime'][:14]}"
+        draw.text((x0 + 4, y0 + 6), lbl, fill=(240, 240, 240))
+    canvas.save(out_path)
+
+
 def merge_and_push_v4(out_dir: Path, push_hf: str = "", shard_size: int = 1000):
     from huggingface_hub import HfApi
 
@@ -583,12 +615,14 @@ def merge_and_push_v4(out_dir: Path, push_hf: str = "", shard_size: int = 1000):
     meta_cols = ["id", "source", "continent", "kind", "split", "regime", "has_fault_gt", "n_instances", "land_fraction", "fault_pixels", "px_size_m"]
     api = None
     if push_hf:
-        tok = os.environ.get("HF_TOKEN")
+        tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_WRITE_TOKEN")
         api = HfApi(token=tok)
         api.create_repo(push_hf, repo_type="dataset", private=True, exist_ok=True)
         print(f"[HF] Target dataset repo ready: {push_hf} (private)", flush=True)
 
     idx_parts = []
+    qc_samples = []
+    seen_qc_keys = set()
     summary = {"total_tiles": 0, "splits": {}, "continents": {}, "regimes": {}, "kinds": {}}
 
     for split in ("train", "validation", "test"):
@@ -625,6 +659,16 @@ def merge_and_push_v4(out_dir: Path, push_hf: str = "", shard_size: int = 1000):
                 if rid in seen_ids:
                     continue
                 seen_ids.add(rid)
+                if len(qc_samples) < 16:
+                    qk = (str(r.get("continent", "")), str(r.get("kind", "")), str(r.get("regime", "")))
+                    if qk not in seen_qc_keys:
+                        seen_qc_keys.add(qk)
+                        qc_samples.append({
+                            "image": r["image"],
+                            "continent": str(r.get("continent", "?")),
+                            "kind": str(r.get("kind", "?")),
+                            "regime": str(r.get("regime", "?")),
+                        })
                 buf_rows.append(r)
                 split_count += 1
                 if len(buf_rows) >= shard_size:
@@ -646,18 +690,21 @@ def merge_and_push_v4(out_dir: Path, push_hf: str = "", shard_size: int = 1000):
     summary["kinds"] = full_idx["kind"].value_counts().to_dict()
     summary["sources_top20"] = full_idx["source"].value_counts().head(20).to_dict()
     (out_dir / "qc_report_v4.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    _save_visual_qc_sheet(qc_samples, out_dir / "v4_visual_check.png")
     print("\n=== RÉSUMÉ FINAL DATASET V4 GLOBAL ===", flush=True)
     print(json.dumps(summary, indent=2, ensure_ascii=False), flush=True)
 
     if api is not None:
-        for fn in ("index.csv", "qc_report_v4.json"):
-            api.upload_file(
-                path_or_fileobj=str(out_dir / fn),
-                path_in_repo=fn,
-                repo_id=push_hf,
-                repo_type="dataset",
-            )
-        print(f"[HF-UP] Uploaded index.csv & qc_report_v4.json to {push_hf}", flush=True)
+        for fn in ("index.csv", "qc_report_v4.json", "v4_visual_check.png"):
+            fp = out_dir / fn
+            if fp.exists():
+                api.upload_file(
+                    path_or_fileobj=str(fp),
+                    path_in_repo=fn,
+                    repo_id=push_hf,
+                    repo_type="dataset",
+                )
+        print(f"[HF-UP] Uploaded index.csv, qc_report_v4.json & v4_visual_check.png to {push_hf}", flush=True)
 
 
 def run_smoke_test():
