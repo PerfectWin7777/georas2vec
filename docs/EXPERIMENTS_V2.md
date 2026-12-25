@@ -468,3 +468,15 @@ Cette expérience apporte une **preuve expérimentale précieuse** :
 
 Fichiers bruts archivés dans [`docs/results_v23/`](results_v23/).
 
+### 12.5 Tableau récapitulatif des temps d'entraînement & matériel GPU (pour l'article EarthArXiv)
+
+| Expérience / Version | Matériel GPU / CPU | Dataset utilisé | Pas (`eff_batch`) | Durée totale | Coût réel | Statut / Décision |
+|---|---|---|---:|---:|---:|---|
+| **`v2.1-proof`** | Kaggle `1× NVIDIA Tesla T4` (16 Go) | `v3_mini` (`3 398` tuiles) | `800 sep + 4 500` (`8`) | **`2,48 h`** (`148,9 min`) | `0,00 $` (quota Kaggle) | Validé (`GMNA F1 0.903`), archivé (`archive/georas2vec-v2.1`) |
+| **`v2.2-proof`** | RunPod `1× NVIDIA RTX A5000` (24 Go) | `v3_mini` (`3 398` tuiles) | `2 500` (`8`, warm-start `v2.1`) | **`0,56 h`** (`33,5 min`) | **`0,16 $`** | **MEILLEUR MODÈLE ACTUEL** (`BRGM 0.662`, `GMNA 0.904`, `LDTR real 0.767`) |
+| **Benchmark DARPA / LDTR** | RunPod `1× NVIDIA L4` (24 Go) | `367` tuiles test gelé (`110` réels) | Inférence seule (`v0.8` + `v2.2`) | **`0,23 h`** (`~14 min`) | **`0,10 $`** | Archivé Section 10 (`eval/benchmark_darpa_usgs.py`) |
+| **Dataset Global v4** | Lightning AI `cpu-4` (4 vCPU, 364 Go) | Macrostrat 6 continents + HF v1 + `v3_mini` | Génération `43 040` tuiles | **`0,63 h`** (`~38 min`) | **`0,00 $`** | Validé (`PerfectWin/georas2vec-v4`, 44 shards Parquet Zstd) |
+| `v2.3` *(essai 1 — dilué)* | RunPod `1× NVIDIA RTX A5000` (24 Go) | `v4` (`43 040` tuiles, non stratifié) | `6 000` (`8`, warm-start `v2.2`) | **`1,22 h`** (`73,1 min`) | **`0,37 $`** | **REJETÉ / À REMPLACER** (régression réels par dilution `86 %` synthétique) |
+| **`v2.3b` *(prévu ce soir)*** | Kaggle `1× NVIDIA Tesla T4` (16 Go) | `v4` (`50 %` réels propres / `50 %` v4) | `6 000` (`8`, warm-start `v2.2`) | **`~2,5–3,0 h`** *(estimé)* | **`0,00 $`** (quota Kaggle) | Remplacera `v2.3` sur HF **uniquement** s'il bat `v2.2` sur vrais scans |
+
+

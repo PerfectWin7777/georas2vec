@@ -243,8 +243,8 @@ def evaluate_unit_embed_matching(model, rows, device, max_tiles=40):
         U = len(emb_c)
         for i in range(U):
             pdist = np.linalg.norm(pl_c - pl_c[i], axis=1)
-            pdist[i] = 999.0
-            same = np.where(pdist < 0.05)[0]
+            pdist[i] = -1.0  # exclut i de same ET de diff
+            same = np.where((pdist >= 0.0) & (pdist < 0.05))[0]
             diff = np.where(pdist > 0.12)[0]
             if len(same) == 0 or len(diff) == 0:
                 continue
@@ -385,28 +385,41 @@ def main():
     train_shards = shards["train"]
     random.Random(2026).shuffle(train_shards)
 
-    # Charge validation (sous-échantillon équilibré : tous les vrais scans + Macrostrat)
+    # Charge validation stratifiée : inclut OBLIGATOIREMENT BRGM-50k/real (Manche 050) + GMNA/real + synthétique 6 continents
     val_all = []
     for p in shards["validation"]:
         val_all.extend(_read_parquet_rows(p))
-    val_real = [r for r in val_all if r.get("kind") == "real"]
+    val_brgm = [r for r in val_all if r.get("kind") == "real" and "BRGM" in str(r.get("source", ""))]
+    val_gmna = [r for r in val_all if r.get("kind") == "real" and "BRGM" not in str(r.get("source", ""))]
     val_synth = [r for r in val_all if r.get("kind") != "real"]
+    random.Random(2026).shuffle(val_brgm)
+    random.Random(2026).shuffle(val_gmna)
     random.Random(2026).shuffle(val_synth)
-    val_sub = val_real[: min(len(val_real), args.val_max // 2)] + val_synth[: max(20, args.val_max - min(len(val_real), args.val_max // 2))]
-    print(f"[VAL] total={len(val_all)} | tracked={len(val_sub)} (real={sum(r.get('kind')=='real' for r in val_sub)})", flush=True)
-    del val_all
+    n_b = min(len(val_brgm), max(30, args.val_max // 3))
+    n_g = min(len(val_gmna), max(25, args.val_max // 4))
+    n_s = max(20, args.val_max - n_b - n_g)
+    val_sub = val_brgm[:n_b] + val_gmna[:n_g] + val_synth[:n_s]
+    print(f"[VAL] total={len(val_all)} | tracked={len(val_sub)} (BRGM_real={n_b}, GMNA_real={n_g}, synth={min(n_s, len(val_synth))})", flush=True)
+    del val_all, val_brgm, val_gmna, val_synth
     gc.collect()
 
-    # Extrait les tuiles réelles de train (BRGM + GMNA) pour les garder présentes dans chaque pool (évite dilution)
-    real_anchor = []
+    # Extrait TOUS les vrais scans propres (BRGM-50k + GMNA) séparément pour garantir 50% réel (25% BRGM + 25% GMNA) / 50% v4 global !
+    real_brgm_anchor, real_gmna_anchor = [], []
     for p in train_shards:
-        df_m = pq.read_table(str(p), columns=["kind"]).to_pandas()
+        df_m = pq.read_table(str(p), columns=["kind", "source", "regime"]).to_pandas()
         if (df_m["kind"] == "real").any():
             rows_p = _read_parquet_rows(p)
-            real_anchor.extend([r for r in rows_p if r.get("kind") == "real"])
-            if len(real_anchor) >= 2400:
-                break
-    print(f"[REAL ANCHOR] {len(real_anchor)} real-scan train tiles pinned in sampling pool", flush=True)
+            for r in rows_p:
+                if r.get("kind") != "real":
+                    continue
+                is_aug = str(r.get("regime", "")).startswith("aug_")
+                if "BRGM" in str(r.get("source", "")):
+                    if not is_aug or len(real_brgm_anchor) < 1200:
+                        real_brgm_anchor.append(r)
+                else:
+                    if not is_aug or len(real_gmna_anchor) < 1200:
+                        real_gmna_anchor.append(r)
+    print(f"[REAL ANCHORS] BRGM_real={len(real_brgm_anchor)} | GMNA_real={len(real_gmna_anchor)} (strict 25%+25% réel / 50% v4)", flush=True)
 
     ema = M2.GeoRas2VecV2(cfg, pretrained=False).to(dev)
     ema.load_state_dict(model.state_dict())
@@ -427,17 +440,23 @@ def main():
     def load_pool(pool_idx):
         s_idx = (pool_idx * args.shards_per_pool) % len(train_shards)
         chosen = [train_shards[(s_idx + j) % len(train_shards)] for j in range(min(args.shards_per_pool, len(train_shards)))]
-        pool = []
+        v4_part = []
         for cp in chosen:
-            pool.extend(_read_parquet_rows(cp))
-        # Ajoute un échantillon de vrais scans pour maintenir ~30-35% de vrais scans par lot
-        if real_anchor:
-            k_real = min(len(real_anchor), max(600, len(pool) // 3))
-            pool.extend(random.Random(1000 + pool_idx).sample(real_anchor, k_real))
-        random.Random(2000 + pool_idx).shuffle(pool)
+            v4_part.extend(_read_parquet_rows(cp))
+        # Équilibrage strict : 50 % Dataset v4 global + 25 % BRGM réel + 25 % GMNA réel
+        rng_p = random.Random(1000 + pool_idx)
+        target_v4 = min(len(v4_part), 3000)
+        pool = rng_p.sample(v4_part, target_v4)
+        n_each_real = target_v4 // 2  # 25% BRGM + 25% GMNA = 50% réel au total
+        if real_brgm_anchor:
+            pool.extend([rng_p.choice(real_brgm_anchor) for _ in range(n_each_real)])
+        if real_gmna_anchor:
+            pool.extend([rng_p.choice(real_gmna_anchor) for _ in range(n_each_real)])
+        rng_p.shuffle(pool)
         ds = V4TrainDataset(pool, cfg["offsets"], crop=args.crop, augment=True, seed=2026 + pool_idx)
         dl = DataLoader(ds, batch_size=args.batch, shuffle=True, num_workers=2, pin_memory=(dev.type == "cuda"), drop_last=True)
-        print(f"  [POOL {pool_idx}] loaded {len(pool)} tiles from {len(chosen)} shards | RSS={RP.get_rss_mb():.0f} Mo", flush=True)
+        n_r = sum(r.get("kind") == "real" for r in pool)
+        print(f"  [POOL {pool_idx}] {len(pool)} tiles (real={n_r} = {100*n_r/max(1,len(pool)):.1f}%) | RSS={RP.get_rss_mb():.0f} Mo", flush=True)
         return pool, ds, dl, iter(dl)
 
     pool_idx = 0
@@ -520,7 +539,7 @@ def main():
             acc_l = {k: 0.0 for k in acc_l}
             n_l = 0
 
-    del tr_it, tr_dl, tr_ds, pool_rows, real_anchor, opt, sched, model, ema
+    del tr_it, tr_dl, tr_ds, pool_rows, real_brgm_anchor, real_gmna_anchor, opt, sched, model, ema
     gc.collect()
     if dev.type == "cuda":
         torch.cuda.empty_cache()
