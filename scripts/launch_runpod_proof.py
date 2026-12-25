@@ -14,6 +14,10 @@ GPU_CANDIDATES_FAST = [
     ("NVIDIA RTX A5000", "SECURE", 0.27),
     ("NVIDIA RTX 4000 Ada Generation", "SECURE", 0.28),
     ("NVIDIA RTX A4500", "SECURE", 0.25),
+    ("NVIDIA RTX A4000", "SECURE", 0.25),
+    ("NVIDIA L4", "SECURE", 0.44),
+    ("NVIDIA GeForce RTX 4090", "SECURE", 0.59),
+    ("NVIDIA A40", "SECURE", 0.40),
     ("NVIDIA A40", "COMMUNITY", 0.35),
     ("NVIDIA GeForce RTX 3090", "COMMUNITY", 0.22),
 ]
