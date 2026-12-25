@@ -449,6 +449,7 @@ def run_merge(a):
     n = {s: max(1, round(c / 1000)) for s, c in count.items()}
     rng, W, buf, rows = np.random.default_rng(SEED), {}, collections.defaultdict(list), []
     import pyarrow as pa
+    seen, twins = set(), 0
 
     def flush(key):
         if key not in W:
@@ -459,6 +460,14 @@ def run_merge(a):
     for p in parts:
         for b in pq.ParquetFile(p).iter_batches(batch_size=100):
             t = pa.Table.from_batches([b]).cast(B3.V3_ARROW_SCHEMA)
+            keep = []                                       # deux régions Macrostrat voisines peuvent rendre la même tuile
+            for i, (kind, im) in enumerate(zip(t["kind"].to_pylist(), t["image"].to_pylist())):
+                h = hashlib.sha256(im["bytes"]).digest()
+                if kind == "real" or h not in seen:
+                    keep.append(i)
+                seen.add(h)
+            twins += len(t) - len(keep)
+            t = t.take(pa.array(keep, pa.int64()))
             rows.append(t.select(["id", "source", "continent", "kind", "split", "regime", "has_fault_gt", "n_instances", "land_fraction", "fault_pixels", "px_size_m"]).to_pandas())
             for i, s in enumerate(t["split"].to_pylist()):
                 key = (s, int(rng.integers(n[s])))
@@ -472,6 +481,7 @@ def run_merge(a):
     idx = pd.concat(rows, ignore_index=True)
     idx.to_csv(Path(a.final) / "index.csv", index=False)
     print(idx.groupby(["kind", "split"]).size().to_string(), flush=True)
+    print(f"[FUSION] {twins} tuiles synthétiques identiques retirées", flush=True)
 
 
 # ------------------------------------------------------------------------------------------------ contrôle
