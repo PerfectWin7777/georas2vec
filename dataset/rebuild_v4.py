@@ -43,7 +43,8 @@ REPO, BASE_REV, BRANCH = "PerfectWin/georas2vec-v4", "f2d57883", "regen"
 SPLITS = ("train", "validation", "test")
 SEED = 2026
 PROTECTED = Path(__file__).with_name("protected_eval.json")
-BRGM = BM.BRGM_SPLITS
+# 009 et 034 sont entièrement couverts par des tuiles val/test de GEO-LiM : la garde anti-fuite y refuse tout, 066 et 004 les remplacent
+BRGM = dict(BM.BRGM_SPLITS, train=["029", "021", "063", "073", "066", "004", "088", "024"])
 
 # source -> (tuiles train, validation, test) : mêmes effectifs que le v4 précédent, copies remplacées par de nouvelles éditions
 QUOTA = {"GMNA": (1440, 60, 60), "GA-Australia": (3840, 162, 162), "GEO-LiM": (3030, 130, 130), "USGS-California": (2160, 90, 90),

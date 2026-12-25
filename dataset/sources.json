@@ -143,6 +143,20 @@
    "note": "Téléchargement restreint sur IHP-WINS ; copie d'origine : dataset Kaggle privé tonywinter/geocarto-sources, reprise dans l'archive HF.",
    "sha256": "cbe05e8594dd10f3add5283c8372572bf778900126602add6b2f77be3c409421",
    "bytes": 9135778
+  },
+  "GEO050K_HARM_004.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_004.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "0bc0ac63d7db07b497d50a20f65be379397014267c98adec2fc486f6e8836832",
+   "bytes": 85210849
+  },
+  "GEO050K_HARM_066.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_066.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "2912c941b00141cc0511f4cd7803becc01d269f82befa808cca2066da9fbc512",
+   "bytes": 24645930
   }
  }
 }
