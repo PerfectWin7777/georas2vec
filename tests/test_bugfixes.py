@@ -65,8 +65,9 @@ class TestSyntaxAndStructure(unittest.TestCase):
         src = _read("dataset/build_tiles.py")
         self.assertNotIn("np.roll(land", src)
         self.assertNotIn("ndi.distance_transform_edt(inst > 0)", src)
-        self.assertIn("ndi.distance_transform_edt((inst > 0) & ~bd)", src)
-        synth_src = src[src.index("def synth_tile"):]
+        # la distance qui place les notations exclut les limites entre unités, pas seulement la mer
+        self.assertIn("cv2.distanceTransform(((lab > 0) & ~bd)", _read("dataset/map_renderer.py"))
+        synth_src = src[src.index("def tile_from_window"):]
         self.assertLess(synth_src.index("Uf = generalize(U_ds, 1)"), synth_src.index("render_map(src, U,"))
 
     def test_swatch_match_no_import_thread_side_effect(self):

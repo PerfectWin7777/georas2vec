@@ -108,47 +108,44 @@ def sample_regime(rng):
     return "standard"
 
 
-def make_synth_v3_tile(src, bs, split, rng, max_tries=40, min_inst=2, max_inst=350):
+def regime_overrides(regime, rng):
+    """Traduit un régime difficile en réglages du moteur de rendu : tout est imprimé puis numérisé en une seule passe, jamais
+    plaqué après coup sur une image déjà scannée."""
+    u = rng.random
+    if regime == "topo":
+        ov = dict(topo=True)
+        if u() < 0.25:
+            ov["hillshade"] = float(rng.uniform(0.05, 0.18))
+        return ov
+    if regime == "hard_color":
+        ov = dict(palette="mono") if u() < 0.35 else dict(compress=float(rng.uniform(0.45, 0.75)))
+        return dict(ov, topo=True) if u() < 0.45 else ov
+    if regime == "no_contacts":
+        return dict(contacts=False)
+    if regime == "hard_pattern":
+        return dict(pattern_p=0.9)
+    if regime == "physical_deg":
+        ov = dict(age=float(rng.uniform(0.5, 1.0)), fold=bool(u() < 0.5), quality="poor" if u() < 0.5 else "good")
+        if u() < 0.5:
+            ov["hillshade"] = float(rng.uniform(0.06, 0.20))
+        return dict(ov, topo=True) if u() < 0.45 else ov
+    return {}
+
+
+def make_synth_v3_tile(src, bs, split, rng, max_tries=40, min_inst=2, max_inst=350, topo="auto"):
     """Génère une tuile synthétique v3 complète (plaque + encre multi-label + régime difficile + has_fault_gt)."""
     regime = sample_regime(rng)
-    overrides = {}
-    if regime == "no_contacts":
-        overrides["contacts"] = False
-    elif regime == "hard_pattern":
-        overrides["pattern_p"] = 0.9
-    elif regime == "hard_color":
-        overrides["palette"] = "mono" if rng.random() < 0.35 else "legend"
-
+    overrides = regime_overrides(regime, rng)
     for _ in range(max_tries):
-        res = G.synth_tile(src, bs, split, rng, max_tries=10, overrides=overrides, layers=True)
+        res = G.synth_tile(src, bs, split, rng, max_tries=10, overrides=overrides, layers=True, topo=topo)
         if res is None:
             continue
         rgb, inst, Uf, flt, meta = res
-        n_inst = int(inst.max())
-        if not (min_inst <= n_inst <= max_inst):
+        if not (min_inst <= int(inst.max()) <= max_inst):
             continue
         ed = meta["edition"]
-        plate = ed.pop("_plate")
-        ink_cls = ed.pop("_ink")
-
-        # Convertit ink_cls (0..5) en multi-label 7 canaux
-        ink7 = np.zeros((7, rgb.shape[0], rgb.shape[1]), dtype=np.float32)
-        for c in range(6):
-            ink7[c] = (ink_cls == c).astype(np.float32)
-
-        py_rng = random.Random(int(rng.integers(1 << 30)))
-        if regime == "hard_color":
-            rgb = A3.compress_unit_colors(rgb, py_rng, alpha=py_rng.uniform(0.45, 0.75))
-            plate = A3.compress_unit_colors(plate, py_rng, alpha=0.55)
-        if regime == "physical_deg" or (regime == "topo" and py_rng.random() < 0.35):
-            rgb = A3.add_hillshade(rgb, py_rng)
-            if py_rng.random() < 0.5:
-                rgb = A3.add_paper_fold(rgb, py_rng)
-        if regime == "topo" or (regime in ("hard_color", "physical_deg") and py_rng.random() < 0.45):
-            rgb, tmask = A3.topo_overlay_with_mask(rgb, py_rng)
-            ink7[6] = tmask.astype(np.float32)
-        ink7[0] = (ink7[1:].max(axis=0) < 0.5).astype(np.float32)
-
+        plate, ink7 = ed.pop("_plate"), ed.pop("_ink7")
+        ed.pop("_ink")
         has_fault_gt = src.name not in NO_FAULT_SOURCES and (src.faults is not None and len(src.faults) > 0)
         return dict(
             rgb=rgb,
