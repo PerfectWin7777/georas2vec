@@ -19,7 +19,7 @@ echo "[OK] Secrets présents (HF_TOKEN=set, KAGGLE=$([ -n "$KAGGLE_KEY" ] && ech
 echo "=== [1/4] Installation des dépendances système & Python ==="
 apt-get update -qq && apt-get install -y -qq --no-install-recommends git unzip libgl1 libglib2.0-0 >/dev/null
 pip install -q --no-cache-dir \
-  opencv-python-headless mapbox-vector-tile numpy pandas pyarrow Pillow scipy huggingface_hub kaggle shapely
+  opencv-python-headless mapbox-vector-tile numpy pandas pyarrow Pillow scipy scikit-image rasterio geopandas matplotlib huggingface_hub kaggle shapely
 
 echo "=== [2/4] Clone du dépôt (branche dev) ==="
 rm -rf /tmp/georas2vec
