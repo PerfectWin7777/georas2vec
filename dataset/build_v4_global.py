@@ -453,18 +453,23 @@ def build_macrostrat_pillar(out_dir: Path, target_tiles: int = 36000, workers: i
 # 3. PILIER 2 & 3 : AUGMENTATION RÉALISTE DES VRAIS SCANS (HF v1 + v3 mini)
 # =====================================================================
 
-def _decode_png_bytes(b: bytes, mode="RGB"):
-    return np.asarray(Image.open(io.BytesIO(b)).convert(mode))
+def _unwrap_bytes(b):
+    return b["bytes"] if isinstance(b, dict) else b
+
+
+def _decode_png_bytes(b, mode="RGB"):
+    return np.asarray(Image.open(io.BytesIO(_unwrap_bytes(b))).convert(mode))
 
 
 def _augment_existing_row(args):
     row_dict, copies, seed_base = args
     rng = random.Random(seed_base)
     rgb0 = _decode_png_bytes(row_dict["image"], "RGB")
-    inst = np.asarray(Image.open(io.BytesIO(row_dict["instances"])), dtype=np.int32)
-    flt = (np.asarray(Image.open(io.BytesIO(row_dict["faults"])), dtype=np.uint8) > 0).astype(np.uint8)
+    inst = np.asarray(Image.open(io.BytesIO(_unwrap_bytes(row_dict["instances"]))), dtype=np.int32)
+    flt = (np.asarray(Image.open(io.BytesIO(_unwrap_bytes(row_dict["faults"]))), dtype=np.uint8) > 0).astype(np.uint8)
     has_plate = bool(row_dict.get("has_plate", False))
-    plate = _decode_png_bytes(row_dict["plate"], "RGB") if (has_plate and row_dict.get("plate")) else None
+    plate_raw = _unwrap_bytes(row_dict.get("plate"))
+    plate = _decode_png_bytes(plate_raw, "RGB") if (has_plate and plate_raw) else None
 
     out_recs = []
     for c in range(copies):
@@ -600,7 +605,7 @@ def _save_visual_qc_sheet(samples: list, out_path: Path):
     draw = ImageDraw.Draw(canvas)
     for idx, s in enumerate(samples[: cols * rows]):
         r, c = divmod(idx, cols)
-        im = Image.open(io.BytesIO(s["image"])).convert("RGB").resize((cell, cell), Image.BILINEAR)
+        im = Image.open(io.BytesIO(_unwrap_bytes(s["image"]))).convert("RGB").resize((cell, cell), Image.BILINEAR)
         x0, y0 = c * cell, r * (cell + 26)
         canvas.paste(im, (x0, y0 + 26))
         lbl = f"{s['continent'][:6]}|{s['kind'][:4]}|{s['regime'][:14]}"
