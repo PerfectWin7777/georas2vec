@@ -1,0 +1,146 @@
+{
+ "archive": "PerfectWin/georas2vec-sources (Hugging Face, privé)",
+ "files": {
+  "gmna_shapefiles.zip": {
+   "source": "GMNA",
+   "url": "https://ngmdb.usgs.gov/gmna/gis_files/gmna_shapefiles.zip",
+   "licence": "domaine public (USGS DS 424, Garrity & Soller 2009)",
+   "crs": "PROJCS[\"GCS_STM1987\",GEOGCS[\"unknown\",DATUM[\"unknown\",SPHEROID[\"unnamed\",6371204,0]],PRIMEM[\"Greenwich\",0],UNIT[\"degree\",0.0174532925199433,AUTHORITY[\"EPSG\",\"9122\"]]],PROJECTION[\"Transverse_Mercator\"],PARAMETER[\"latitude_of_origin\",0],PARAMETER[\"central_meridian\",-100],PARAMETER[\"scale_factor\",0.926],PARAMETER[\"false_easting\",0],PARAMETER[\"false_northing\",0],UNIT[\"metre\",1,AUTHORITY[\"EPSG\",\"9001\"]],AXIS[\"Easting\",EAST],AXIS[\"Northing\",NORTH]]",
+   "sha256": "f5ced214b271b4f3bc4ef0e0d717ea6a1e6da0a9dc62e7e59530531393d386d5",
+   "bytes": 124547738
+  },
+  "ga_149179_shapefiles.zip": {
+   "source": "GA-Australia",
+   "url": "https://d28rz98at9flks.cloudfront.net/149179/149179_01_0.zip",
+   "licence": "CC BY 4.0 (Geoscience Australia, 149179)",
+   "sha256": "87828e94fbb860957f8bbf06c975c969caf04f3eb2367611acada771dee47b51",
+   "bytes": 565979697
+  },
+  "geolim_3035_V2.gpkg": {
+   "source": "GEO-LiM",
+   "url": "https://zenodo.org/api/records/3530257/files/full_geo_lim_3035_V2.gpkg/content",
+   "licence": "CC BY 4.0 (doi:10.5281/zenodo.3530257)",
+   "sha256": "eda7df291e0b7cc57b8fd5bbfc671cadea181e5ab181953f1ff5018324a59820",
+   "bytes": 58068992
+  },
+  "usgs_CAgeol_dd.zip": {
+   "source": "USGS-California",
+   "url": "https://pubs.usgs.gov/of/2005/1305/data/CAgeol_dd.zip",
+   "licence": "domaine public (USGS OFR 2005-1305)",
+   "sha256": "bddc46d9de2d05017991ec6a07e240d7c12b97496eef16cafc262ffd409038f2",
+   "bytes": 26913492
+  },
+  "usgs_NVgeol_dd.zip": {
+   "source": "USGS-Nevada",
+   "url": "https://pubs.usgs.gov/of/2005/1305/data/NVgeol_dd.zip",
+   "licence": "domaine public (USGS OFR 2005-1305)",
+   "sha256": "bda6b292278785a101a2310c5ebeb77f95d81047adad7946452969ca71f8fc20",
+   "bytes": 15553800
+  },
+  "usgs_AZgeol_dd.zip": {
+   "source": "USGS-AZ",
+   "url": "https://pubs.usgs.gov/of/2005/1305/data/AZgeol_dd.zip",
+   "licence": "domaine public (USGS OFR 2005-1305)",
+   "sha256": "342f443531d5bea45060e1caf287c92ba18c0e7a1de3abf16de6f4914602cac4",
+   "bytes": 10487391
+  },
+  "usgs_UTgeol_dd.zip": {
+   "source": "USGS-UT",
+   "url": "https://pubs.usgs.gov/of/2005/1305/data/UTgeol_dd.zip",
+   "licence": "domaine public (USGS OFR 2005-1305)",
+   "sha256": "3b5c0cde58338a38f03c10d870c61fd80fd96c7fd9f8f6a5e9ec92f023123622",
+   "bytes": 21893786
+  },
+  "usgs_IDgeol_dd.zip": {
+   "source": "USGS-ID",
+   "url": "https://pubs.usgs.gov/of/2005/1305/data/IDgeol_dd.zip",
+   "licence": "domaine public (USGS OFR 2005-1305)",
+   "sha256": "0cf3dafb0b276f3bbcfce683c383882a5c2442d35cba0cba8007492d7dc218d6",
+   "bytes": 13568307
+  },
+  "usgs_COgeol_dd.zip": {
+   "source": "USGS-CO",
+   "url": "https://pubs.usgs.gov/of/2005/1351/data/COgeol_dd.zip",
+   "licence": "domaine public (USGS OFR 2005-1351)",
+   "sha256": "cc332c1371bd6e68e32cdbaab400e2654dcbe00e6cc623ba43f299dfeb2b6d94",
+   "bytes": 9923017
+  },
+  "GEO050K_HARM_029.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_029.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "513c9298f159e2ed870c7c4a23576ab3d79b327f368267219ba5e03434b618ed",
+   "bytes": 33176101
+  },
+  "GEO050K_HARM_021.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_021.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "5876ec825cdc2c4efa01c2169bf562ece04f95b058d0f4d3ff99371dd6bfd9a7",
+   "bytes": 31361718
+  },
+  "GEO050K_HARM_063.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_063.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "44228196c969ad501a12222fb80ef1e296cd7831de52fa7d6af04da449b54fc0",
+   "bytes": 46578406
+  },
+  "GEO050K_HARM_073.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_073.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "96fc4cf2003e2b8b6d1b0c03b59971b40427b7ba6993e82747b8868dc21d698c",
+   "bytes": 72987871
+  },
+  "GEO050K_HARM_009.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_009.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "ab377d99e811012a62d5039bcc70e1be113cfc3eb49b19c9266f7f0a19bd8ea3",
+   "bytes": 40154242
+  },
+  "GEO050K_HARM_034.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_034.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "271febf9dbb3c5ddf1b7cb1e625bf4f4b33ec7128e67900992dab9ca6dcc4694",
+   "bytes": 31279763
+  },
+  "GEO050K_HARM_088.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_088.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "21168b9a9a3845157403e0191d9f7c8421c764282e96281b957afa0d8ccb833d",
+   "bytes": 36808583
+  },
+  "GEO050K_HARM_024.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_024.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "738e1936ff760733a9e2e3ba697ac65581cf29756860eff929cb0e42ecee4855",
+   "bytes": 73685790
+  },
+  "GEO050K_HARM_050.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_050.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "63b24d81b933028e1ad4abdc159f03056408c24e0eb9eb40dd1c7117ba631910",
+   "bytes": 21704115
+  },
+  "GEO050K_HARM_014.zip": {
+   "source": "BRGM-50k-synth",
+   "url": "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_014.zip",
+   "licence": "Licence Ouverte (BRGM, BD Charm-50), miroir OpenDataArchives 2019",
+   "sha256": "37cb0447b79a2bd916597840958f14f7d5280c3cf81d7577854d9b0635efddec",
+   "bytes": 20012036
+  },
+  "eth_geo_1_1m.zip": {
+   "source": "UNESCO-Ethiopia",
+   "url": null,
+   "licence": "CC BY-SA (UNESCO IHP-WINS / Czech Geological Survey)",
+   "page": "https://ihp-wins.unesco.org/dataset/geological-map-ethiopia-1-1m",
+   "note": "Téléchargement soumis à autorisation sur IHP-WINS : déposer le zip obtenu dans files/ de l'archive HF."
+  }
+ }
+}
