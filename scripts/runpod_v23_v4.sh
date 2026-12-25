@@ -75,7 +75,7 @@ WATCHDOG_PID=$!
 echo "=== [1/4] Dépendances Python/SIG ==="
 apt-get update -qq && apt-get install -y -qq --no-install-recommends unzip libgl1 libglib2.0-0 >/dev/null 2>&1 || true
 pip install -q --no-cache-dir \
-  segmentation-models-pytorch timm numba rasterio geopandas shapely pyarrow scikit-image scikit-learn pandas Pillow huggingface_hub scipy kaggle opencv-python-headless
+  segmentation-models-pytorch timm numba rasterio geopandas shapely pyarrow scikit-image scikit-learn pandas Pillow huggingface_hub scipy kaggle opencv-python-headless matplotlib psutil
 
 cd "$REPO_DIR"
 
