@@ -460,10 +460,10 @@ def _augment_existing_row(args):
             "inst": inst,
             "flt": flt,
             "plate": plate,
-            "ink": ink7,
+            "ink_bm": B3.pack_ink_bitmask(ink7),
             "has_fault_gt": bool(row_dict.get("has_fault_gt", True)),
             "regime": f"aug_{regime}",
-            "px_size_m": float(row_dict.get("px_size_m", 10.0) or 10.0),
+            "meta": {"px_size_m": float(row_dict.get("px_size_m", 10.0) or 10.0)},
         }
         tid = f"{row_dict['id']}_v4aug{c}"
         rec = B3.make_v3_record(
@@ -507,6 +507,22 @@ def build_v3_mini_pillar(v3_dir: Path, out_dir: Path, train_aug_copies: int = 2,
     done_marker.write_text("ok")
 
 
+def _hf_v1_record(r, sp, idx, no_fault):
+    """Ligne du jeu v1 -> enregistrement v4 (encre déduite de l'image : le v1 n'en stocke pas)."""
+    rgb = _decode_png_bytes(r["image"], "RGB")
+    inst = np.asarray(Image.open(io.BytesIO(_unwrap_bytes(r["instances"]))), dtype=np.int32)
+    flt = (np.asarray(Image.open(io.BytesIO(_unwrap_bytes(r["faults"]))), dtype=np.uint8) > 0).astype(np.uint8)
+    src = str(r.get("source", "HF-v1"))
+    ink7 = A3.derive_multilabel_ink(rgb, inst, flt, topo_mask=None)
+    return B3.make_v3_record(
+        f"hfv1_{r.get('id', f'{sp}_{idx}')}", src, str(r.get("continent", "Unknown")), str(r.get("kind", "synthetic")), sp, "EPSG:3857", {
+            "rgb": rgb, "inst": inst, "flt": flt, "plate": None, "ink_bm": B3.pack_ink_bitmask(ink7),
+            "has_fault_gt": src not in no_fault,
+            "regime": "hf_v1_orig",
+            "meta": {"px_size_m": float(r.get("px_size_m", 100.0) or 100.0)},
+        })
+
+
 def build_hf_v1_pillar(out_dir: Path, train_aug_copies: int = 2, workers: int = 16):
     """Télécharge et intègre les 6 600 tuiles de PerfectWin/georas2vec (GMNA real 1300, GA-Australia 1500, etc.)
     + variantes dégradées réalistes sur le split TRAIN uniquement."""
@@ -532,25 +548,7 @@ def build_hf_v1_pillar(out_dir: Path, train_aug_copies: int = 2, workers: int = 
         local_p = hf_hub_download("PerfectWin/georas2vec", pf, repo_type="dataset", token=tok)
         df = pd.read_parquet(local_p)
         for idx, r in df.iterrows():
-            img_b = r["image"]["bytes"] if isinstance(r["image"], dict) else r["image"]
-            inst_b = r["instances"]["bytes"] if isinstance(r["instances"], dict) else r["instances"]
-            flt_b = r["faults"]["bytes"] if isinstance(r["faults"], dict) else r["faults"]
-            rgb = _decode_png_bytes(img_b, "RGB")
-            inst = np.asarray(Image.open(io.BytesIO(inst_b)), dtype=np.int32)
-            flt = (np.asarray(Image.open(io.BytesIO(flt_b)), dtype=np.uint8) > 0).astype(np.uint8)
-            src = str(r.get("source", "HF-v1"))
-            cont = str(r.get("continent", "Unknown"))
-            kind = str(r.get("kind", "synthetic"))
-            tid = f"hfv1_{r.get('id', f'{sp}_{idx}')}"
-            ink7 = A3.derive_multilabel_ink(rgb, inst, flt, topo_mask=None)
-            tile_dict = {
-                "rgb": rgb, "inst": inst, "flt": flt, "plate": None, "ink": ink7,
-                "has_fault_gt": src not in NO_FAULT,
-                "regime": "hf_v1_orig",
-                "px_size_m": float(r.get("px_size_m", 100.0) or 100.0),
-            }
-            rec = B3.make_v3_record(tid, src, cont, kind, sp, "EPSG:3857", tile_dict)
-            by_split[sp].append(rec)
+            by_split[sp].append(_hf_v1_record(r, sp, idx, NO_FAULT))
 
     for sp, recs in by_split.items():
         if not recs:

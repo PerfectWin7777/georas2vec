@@ -161,7 +161,13 @@ def make_synth_v3_tile(src, bs, split, rng, max_tries=40, min_inst=2, max_inst=3
     return None
 
 
+RECORD_KEYS = {"rgb", "inst", "flt", "plate", "ink_bm", "meta", "regime", "has_fault_gt", "units"}
+
+
 def make_v3_record(tid, source, continent, kind, split, crs, tile_dict):
+    unknown = set(tile_dict) - RECORD_KEYS
+    if unknown:              # une clé ignorée en silence, c'est une colonne vide dans tout le jeu de données
+        raise ValueError(f"make_v3_record: clés inconnues {sorted(unknown)} (attendu : {sorted(RECORD_KEYS)})")
     rgb = tile_dict["rgb"]
     inst = tile_dict["inst"]
     flt = tile_dict["flt"]
