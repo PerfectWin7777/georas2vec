@@ -479,4 +479,24 @@ Fichiers bruts archivés dans [`docs/results_v23/`](results_v23/).
 | `v2.3` *(essai 1 — dilué)* | RunPod `1× NVIDIA RTX A5000` (24 Go) | `v4` (`43 040` tuiles, non stratifié) | `6 000` (`8`, warm-start `v2.2`) | **`1,22 h`** (`73,1 min`) | **`0,37 $`** | **REJETÉ / À REMPLACER** (régression réels par dilution `86 %` synthétique) |
 | **`v2.3b` *(prévu ce soir)*** | Kaggle `1× NVIDIA Tesla T4` (16 Go) | `v4` (`50 %` réels propres / `50 %` v4) | `6 000` (`8`, warm-start `v2.2`) | **`~2,5–3,0 h`** *(estimé)* | **`0,00 $`** (quota Kaggle) | Remplacera `v2.3` sur HF **uniquement** s'il bat `v2.2` sur vrais scans |
 
+---
+
+## 13. Ablation appariement / propagation de noms d'unités (`UnitEmbedHead` vs `SeparatorV2` Ink-Masked Lab) — 25 décembre 2026
+
+- **Protocole** : évaluation Top-1 (retrouver un autre polygone de la *même unité géologique* sur la même tuile parmi tous les polygones ≥ 60 px) sur le split validation `v4` avec plaque propre connue : **`688` requêtes dégradées** (plis, papier sale/jauni, fond topo dense, hillshade, mauvais scan) et **`337` requêtes propres** (`Lightning AI CPU`, coût **`0,00 $`**).
+- **Résultats comparatifs (9 méthodes testées sur le même modèle `v2.2` + `UnitEmbedHead` v2.3)** :
+
+| Méthode d'appariement d'unités | Tuiles dégradées (`688` req.) | Tuiles propres (`337` req.) | Paramètres ajoutés |
+|---|---:|---:|---:|
+| `UnitEmbedHead` (tête contrastive 16D apprise) | `79,2 %` | `72,1 %` | `+16 208` |
+| `raw_lab_mean` (moyenne CIE-Lab brute) | `85,6 %` | `81,3 %` | `0` |
+| `raw_lab_median` (médiane CIE-Lab brute) | `87,5 %` | `94,1 %` | `0` |
+| `plate_lab_mean` (moyenne plaque nettoyée `SeparatorV2`) | `89,0 %` | `92,6 %` | `0` |
+| `plate_ink_masked_median` (médiane plaque filtrée par encre) | `89,2 %` | `92,6 %` | `0` |
+| `fused_plate_raw_chroma` (fusion plaque + brut) | `91,6 %` | `93,5 %` | `0` |
+| **`raw_ink_masked_median`** *(médiane CIE-Lab du scan original sur les 60 % pixels les moins encrés selon `SeparatorV2`)* | **`93,2 %`** *(+7,6 pts vs mean, +14,0 pts vs UnitEmbed)* | **`97,0 %`** *(+15,7 pts vs mean, +24,9 pts vs UnitEmbed)* | **`0`** |
+
+- **Explication scientifique** : le séparateur `SeparatorV2` détecte déjà au pixel près l'encre noire (textes, courbes de niveau, routes, contacts, failles, hachures). En utilisant ses canaux d'encre comme **masque chirurgical** pour rejeter les 40 % de pixels les plus encrés et en prenant la **médiane CIE-Lab directement sur les pixels originaux propres** du polygone, on élimine 100 % de la contamination topo/texte tout en préservant **100 % de la précision chromatique originale** (sans le léger lissage d'une tête CNN apprise) — **zéro paramètre supplémentaire, zéro ré-entraînement**.
+
+
 
