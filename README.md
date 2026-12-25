@@ -224,7 +224,7 @@ The code that builds the tiles is in [`dataset/`](dataset/).
 | `georas2vec/` | the pipeline: network, mutex watershed, vectorisation, OCR and naming, propagation, GeoPackage export |
 | `scripts/vectorize.py` | command-line tool |
 | `tests/` | PyQGIS check of a produced GeoPackage |
-| `dataset/` | builds the training tiles (real scans and synthetic rendering) |
+| `dataset/` | builds the training tiles (real scans and synthetic rendering, see [`docs/SYNTHETIC_GENERATOR.md`](docs/SYNTHETIC_GENERATOR.md)) |
 | `training/` | network training (`train.py`) and every evaluation used for the numbers above (`eval/`) |
 | `docs/img/` | figures |
 

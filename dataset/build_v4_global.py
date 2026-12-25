@@ -21,6 +21,7 @@ Usage :
 import argparse
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import math
@@ -32,18 +33,20 @@ import urllib.request
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-import cv2
+import geopandas as gpd
 import mapbox_vector_tile
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 from PIL import Image, ImageDraw
-from scipy import ndimage as ndi
+from shapely.affinity import affine_transform
+from shapely.geometry import shape
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "dataset"), str(ROOT / "training"), str(ROOT / "georas2vec")]
 
 import aug_v3 as A3
+import build_tiles as G
 import build_v3 as B3
 
 # =====================================================================
@@ -193,7 +196,30 @@ def macro_block_split(z: int, x: int, y: int) -> str:
     return "test"
 
 
-def hex_to_rgb(hx: str, rng: random.Random):
+def v4_regime_overrides(regime: str, rng: random.Random) -> dict:
+    """Régime v4 -> réglages du moteur `map_renderer` : la carte est imprimée puis numérisée avec sa difficulté, au lieu d'être
+    retouchée après coup (`apply_v4_regime` reste réservé aux images déjà scannées des piliers 2 et 3)."""
+    u = rng.uniform
+    ov = {}
+    if regime in ("topo_medium", "topo_dense", "combo_topo_aged", "combo_close_topo"):
+        ov["topo"] = True
+        ov["topo_dens"] = u(0.70, 0.88) if regime == "topo_medium" else u(0.90, 1.0)
+        if regime == "topo_dense":
+            ov["topo_gain"], ov["contour_dens"] = u(0.20, 0.32), u(0.8, 1.0)
+    if regime == "hillshade":
+        ov["hillshade"] = u(0.08, 0.22)
+    if regime in ("close_colors", "combo_close_topo"):
+        ov["compress"] = u(0.40, 0.72)
+    if regime == "paper_fold" or (regime == "combo_topo_aged" and rng.random() < 0.6):
+        ov["fold"] = True
+    if regime in ("aged_dirty", "combo_topo_aged"):
+        ov["age"] = u(0.55, 1.0)
+    if regime == "bad_scan" or (regime == "combo_topo_aged" and rng.random() < 0.5) or (regime == "combo_close_topo" and rng.random() < 0.6):
+        ov["quality"] = "poor"
+    return ov
+
+
+def hex_to_rgb(hx, rng: random.Random):
     if isinstance(hx, str) and hx.startswith("#") and len(hx) >= 7:
         try:
             return (int(hx[1:3], 16), int(hx[3:5], 16), int(hx[5:7], 16))
@@ -202,186 +228,139 @@ def hex_to_rgb(hx: str, rng: random.Random):
     return (rng.randint(120, 240), rng.randint(120, 240), rng.randint(120, 240))
 
 
-def _mvt_poly_to_px(coords, extent: int, size: int):
-    arr = np.asarray(coords, dtype=np.float32)
-    pts = np.empty((len(arr), 2), dtype=np.int32)
-    pts[:, 0] = np.clip((arr[:, 0] / extent) * size, 0, size - 1).astype(np.int32)
-    pts[:, 1] = np.clip(((extent - arr[:, 1]) / extent) * size, 0, size - 1).astype(np.int32)
-    return pts
+AGE_SYMBOLS = [("holocene", "Qh"), ("pleistocene", "Qp"), ("quaternary", "Q"), ("pliocene", "N2"), ("miocene", "N1"), ("neogene", "N"),
+               ("oligocene", "E3"), ("eocene", "E2"), ("paleocene", "E1"), ("paleogene", "Pg"), ("tertiary", "T"), ("cenozoic", "Cz"),
+               ("cretaceous", "K"), ("jurassic", "J"), ("triassic", "Tr"), ("mesozoic", "Mz"), ("permian", "P"), ("carboniferous", "C"),
+               ("pennsylvanian", "C2"), ("mississippian", "C1"), ("devonian", "D"), ("silurian", "S"), ("ordovician", "O"),
+               ("cambrian", "Є"), ("paleozoic", "Pz"), ("neoproterozoic", "Pt3"), ("mesoproterozoic", "Pt2"),
+               ("paleoproterozoic", "Pt1"), ("proterozoic", "Pt"), ("archean", "Ar"), ("precambrian", "pЄ")]
+LITH_SYMBOLS = [("alluvi", "a"), ("moraine", "g"), ("till", "g"), ("gran", "g"), ("basalt", "b"), ("volcan", "v"), ("andesit", "a"),
+                ("rhyolit", "r"), ("gneiss", "n"), ("schist", "s"), ("limestone", "l"), ("dolomit", "d"), ("carbonate", "c"),
+                ("sandstone", "s"), ("shale", "h"), ("conglomerat", "c"), ("metamorphic", "m"), ("plutonic", "i")]
 
 
-def _draw_dashed_line(img, pts, color, thickness, dash=10, gap=6):
-    for i in range(len(pts) - 1):
-        p0, p1 = pts[i], pts[i + 1]
-        dist = float(np.hypot(p1[0] - p0[0], p1[1] - p0[1]))
-        if dist < 1.0:
-            continue
-        n_steps = max(1, int(dist // (dash + gap)))
-        for s in range(n_steps + 1):
-            t0 = (s * (dash + gap)) / dist
-            t1 = min(1.0, (s * (dash + gap) + dash) / dist)
-            if t0 >= 1.0:
-                break
-            q0 = (int(p0[0] + t0 * (p1[0] - p0[0])), int(p0[1] + t0 * (p1[1] - p0[1])))
-            q1 = (int(p0[0] + t1 * (p1[0] - p0[0])), int(p0[1] + t1 * (p1[1] - p0[1])))
-            cv2.line(img, q0, q1, color, thickness, lineType=cv2.LINE_AA)
+def _notation(props: dict, taken: set) -> str:
+    """Notation plausible et propre à l'unité (âge + lithologie) : la même partout sur la feuille, comme sur une vraie carte."""
+    age = " ".join(str(props.get(k) or "") for k in ("b_int", "t_int", "age")).lower()
+    age = age.replace("precambrian", "\0")                                # « cambrian » ne doit pas l'attraper
+    lith = " ".join(str(props.get(k) or "") for k in ("lith", "lith_class1", "lith_type1")).lower()
+    a = next((s for k, s in AGE_SYMBOLS if k.replace("precambrian", "\0") in age), "")
+    b = next((s for k, s in LITH_SYMBOLS if k in lith), "")
+    code = (a + b) or "u"
+    for suffix in ("", *map(str, range(1, 200))):
+        if code + suffix not in taken:
+            taken.add(code + suffix)
+            return code + suffix
+    return code
 
 
-def render_macrostrat_mvt(raw_bytes: bytes, region: str, continent: str, z: int, x: int, y: int, n_crops: int = 3, seed: int = 0):
+def mvt_source(raw_bytes: bytes, region: str, continent: str, z: int, x: int, y: int, rng: random.Random):
+    """Tuile vectorielle Macrostrat -> `build_tiles.Source` en EPSG:3857, avec contours, trous et failles aux coordonnées exactes."""
     if raw_bytes[:2] == b"\x1f\x8b":
         raw_bytes = gzip.decompress(raw_bytes)
     tile = mapbox_vector_tile.decode(raw_bytes)
-    units_lyr = tile.get("units", {})
-    lines_lyr = tile.get("lines", {})
-    unit_feats = units_lyr.get("features", [])
-    line_feats = lines_lyr.get("features", [])
-    if len(unit_feats) < 3:
-        return []
+    units, lines = tile.get("units", {}), tile.get("lines", {})
+    if len(units.get("features", [])) < 3:
+        return None
+    side = 2 * WEBMERC / 2 ** z
+    X0, Y0 = -WEBMERC + x * side, WEBMERC - (y + 1) * side
 
+    def geoms(lyr):
+        k = side / int(lyr.get("extent", 4096))
+        for f in lyr.get("features", []):
+            if (f.get("geometry") or {}).get("coordinates"):
+                yield affine_transform(shape(f["geometry"]), [k, 0, 0, k, X0, Y0]), f.get("properties") or {}
+
+    uid, rows, geo, taken = {}, {}, [], set()
+    for g, p in geoms(units):
+        if g.geom_type not in ("Polygon", "MultiPolygon") or str(p.get("lith_class1", "")).lower() == "water":
+            continue
+        key = p.get("legend_id") or p.get("map_id") or f"_{len(uid)}"
+        if key not in uid:
+            uid[key] = len(uid) + 1
+            lith = str(p.get("lith") or p.get("name") or "")
+            rows[uid[key]] = dict(code=_notation(p, taken), age=str(p.get("b_int") or p.get("age") or ""), lith=lith,
+                                  rgb=np.array(hex_to_rgb(p.get("color", ""), rng), np.float32), pref=G.pattern_pref(lith))
+        geo.append((uid[key], 0, g if g.is_valid else g.buffer(0)))
+    if not geo:
+        return None
+    U = gpd.GeoDataFrame(geo, columns=["uid", "order", "geometry"], crs="EPSG:3857")
+    U = U[~U.geometry.is_empty].reset_index(drop=True)
+    F = []
+    for g, p in geoms(lines):
+        t = f"{p.get('type') or ''} {p.get('descrip') or ''}".lower()
+        if any(k in str(p.get("type") or "").lower() for k in ("fault", "thrust", "shear", "fracture", "lineament")):
+            kind = "thrust" if "thrust" in t or "reverse" in t else "normal" if "normal" in t else "generic"
+            F.append((kind, any(k in t for k in ("inferred", "concealed", "approx", "uncertain", "covered")), g))
+    F = gpd.GeoDataFrame(F, columns=["kind", "concealed", "geometry"], crs="EPSG:3857") if F else None
+    px = side / MVT_PX
+    return G.Source(f"Macrostrat-{region}", continent, U, pd.DataFrame.from_dict(rows, orient="index"), F, (px, px))
+
+
+WEBMERC = 20037508.342789244
+MVT_PX = 2 * G.TILE + 2 * G.PAD            # une tuile MVT couvre 2 x 2 tuiles de 512 px plus la marge de rendu
+
+
+def render_macrostrat_mvt(raw_bytes: bytes, region: str, continent: str, z: int, x: int, y: int, n_crops: int = 3, seed: int = 0,
+                          topo="auto"):
+    """Découpe une tuile Macrostrat en quarts de 512 px et les fait imprimer puis scanner par `build_tiles` / `map_renderer`."""
     rng = random.Random(seed)
-    S = 1024
-    extent_u = int(units_lyr.get("extent", 4096))
-    extent_l = int(lines_lyr.get("extent", 4096))
-
-    plate = np.full((S, S, 3), 244, dtype=np.uint8)
-    inst_full = np.zeros((S, S), dtype=np.int32)
-    flt_full = np.zeros((S, S), dtype=np.uint8)
-
-    legend_colors = {}
-    next_inst = 1
-
-    for feat in unit_feats:
-        geom = feat.get("geometry") or {}
-        gtype = geom.get("type")
-        props = feat.get("properties") or {}
-        lid = props.get("legend_id") or props.get("map_id") or next_inst
-        if lid not in legend_colors:
-            c = hex_to_rgb(props.get("color", ""), rng)
-            # Désaturation / pastelisation douce vers une palette d'imprimerie papier réaliste
-            paper = (242, 238, 226)
-            blend = rng.uniform(0.12, 0.35)
-            c = tuple(int(np.clip(ch * (1.0 - blend) + p * blend + rng.randint(-8, 8), 35, 246)) for ch, p in zip(c, paper))
-            legend_colors[lid] = c
-        col = legend_colors[lid]
-
-        polys = [geom["coordinates"]] if gtype == "Polygon" else (geom["coordinates"] if gtype == "MultiPolygon" else [])
-        for poly in polys:
-            if not poly or len(poly[0]) < 3:
-                continue
-            ext_pts = _mvt_poly_to_px(poly[0], extent_u, S)
-            cv2.fillPoly(plate, [ext_pts], col)
-            cv2.fillPoly(inst_full, [ext_pts], next_inst)
-            for hole in poly[1:]:
-                if len(hole) >= 3:
-                    h_pts = _mvt_poly_to_px(hole, extent_u, S)
-                    cv2.fillPoly(inst_full, [h_pts], 0)
-            next_inst += 1
-
-    if (inst_full > 0).mean() < 0.25:
+    src = mvt_source(raw_bytes, region, continent, z, x, y, rng)
+    if src is None:
         return []
-
-    rgb_full = plate.copy()
-    contact_thick = rng.choice([1, 1, 2])
-    contact_col = tuple([rng.randint(15, 55)] * 3)
-    bd = np.zeros((S, S), dtype=np.uint8)
-    bd[:, 1:] |= (inst_full[:, 1:] != inst_full[:, :-1]).astype(np.uint8)
-    bd[1:, :] |= (inst_full[1:, :] != inst_full[:-1, :]).astype(np.uint8)
-    if contact_thick > 1:
-        bd = ndi.binary_dilation(bd > 0, iterations=1).astype(np.uint8)
-    rgb_full[bd > 0] = contact_col
-
-    has_fault_gt = False
-    fault_style = rng.choice(["solid", "solid", "dashed", "thick"])
-    fault_thick = 3 if fault_style == "thick" else rng.choice([2, 2, 3])
-    fault_col = (rng.randint(5, 35), rng.randint(5, 35), rng.randint(5, 35))
-    if rng.random() < 0.15:
-        fault_col = (rng.randint(140, 200), rng.randint(15, 45), rng.randint(15, 45))
-
-    for feat in line_feats:
-        props = feat.get("properties") or {}
-        ltype = str(props.get("type") or "").lower()
-        if any(k in ltype for k in ("fault", "thrust", "shear", "fracture", "lineament")):
-            has_fault_gt = True
-            geom = feat.get("geometry") or {}
-            gtype = geom.get("type")
-            lines = [geom["coordinates"]] if gtype == "LineString" else (geom["coordinates"] if gtype == "MultiLineString" else [])
-            for ln in lines:
-                if len(ln) < 2:
-                    continue
-                pts = _mvt_poly_to_px(ln, extent_l, S)
-                cv2.polylines(flt_full, [pts], False, 1, thickness=2)
-                if fault_style == "dashed":
-                    _draw_dashed_line(rgb_full, pts, fault_col, fault_thick, dash=rng.randint(8, 14), gap=rng.randint(4, 8))
-                else:
-                    cv2.polylines(rgb_full, [pts], False, fault_col, thickness=fault_thick, lineType=cv2.LINE_AA)
-
-    pil_im = Image.fromarray(rgb_full)
-    draw = ImageDraw.Draw(pil_im)
-    code_pool = ["Qal", "Tv", "Kgr", "Jm", "Tr", "Pz", "pC", "D1", "C2", "O3", "M2", "E1", "Ng", "Pg"]
-    uids, counts = np.unique(inst_full[inst_full > 0], return_counts=True)
-    for iid in uids[counts > 1800][:40]:
-        ys, xs = np.where(inst_full == iid)
-        cy, cx = int(np.median(ys)), int(np.median(xs))
-        draw.text((cx - 8, cy - 5), rng.choice(code_pool), fill=(25, 25, 25))
-    rgb_full = np.asarray(pil_im, dtype=np.uint8)
-
-    quads = [(0, 0), (0, 512), (512, 0), (512, 512)]
+    side = 2 * WEBMERC / 2 ** z
+    px = side / MVT_PX
+    X0, Y1 = -WEBMERC + x * side, WEBMERC - y * side
+    quads = [(0, 0), (0, 1), (1, 0), (1, 1)]
     rng.shuffle(quads)
-    split = macro_block_split(z, x, y)
-    px_size_m = round(156543.0 * math.cos(0.5) / (2 ** z) / 4.0, 1)
+
+    def check(Uf):
+        land = Uf > 0
+        if land.mean() < 0.35:
+            return False
+        cnt = np.bincount(G.instances(Uf)[land])[1:]
+        return len(cnt) >= 5 and cnt.max() <= 0.85 * cnt.sum()
 
     records = []
-    for qi, (y0, x0) in enumerate(quads[:n_crops]):
-        c_inst = inst_full[y0 : y0 + 512, x0 : x0 + 512].copy()
-        land = c_inst > 0
-        if land.mean() < 0.35:
+    for qi, (r, c) in enumerate(quads[:n_crops]):
+        regime = sample_v4_regime(rng)
+        nrng = np.random.default_rng([seed & 0x7FFFFFFF, z, x, y, qi])
+        x0, y1 = X0 + (G.PAD + c * G.TILE) * px, Y1 - (G.PAD + r * G.TILE) * px
+        res = G.tile_from_window(src, x0, y1, px, nrng, v4_regime_overrides(regime, rng), layers=True, topo=topo, check=check)
+        if res is None:
             continue
-        u_vals, u_cnts = np.unique(c_inst[land], return_counts=True)
-        if len(u_vals) < 5 or (u_cnts.max() / float(u_cnts.sum())) > 0.85:
-            continue
-        _, inv = np.unique(c_inst, return_inverse=True)
-        c_inst_rel = inv.reshape(512, 512).astype(np.int32)
-        if c_inst.min() > 0:
-            c_inst_rel += 1
-        c_flt = flt_full[y0 : y0 + 512, x0 : x0 + 512].copy()
-        c_plate = plate[y0 : y0 + 512, x0 : x0 + 512].copy()
-        c_rgb0 = rgb_full[y0 : y0 + 512, x0 : x0 + 512].copy()
-
-        c_rgb, topo_mask, regime = apply_v4_regime(c_rgb0, c_inst_rel, c_flt, rng)
-        ink7 = A3.derive_multilabel_ink(c_rgb, c_inst_rel, c_flt, topo_mask=topo_mask)
-
-        tid = f"macro_{region}_{z}_{x}_{y}_q{qi}"
-        tile_dict = {
-            "rgb": c_rgb,
-            "inst": c_inst_rel,
-            "flt": c_flt,
-            "plate": c_plate,
-            "ink": ink7,
-            "has_fault_gt": bool(has_fault_gt),
-            "regime": regime,
-            "px_size_m": px_size_m,
-        }
-        rec = B3.make_v3_record(tid, f"Macrostrat-{region}", continent, "synthetic", split, "EPSG:3857", tile_dict)
-        records.append(rec)
+        rgb, inst, Uf, flt, meta = res
+        ed = meta["edition"]
+        plate, ink7 = ed.pop("_plate"), ed.pop("_ink7")
+        ed.pop("_ink")
+        meta["px_size_m"] = round(px / math.cosh(y1 / 6378137.0), 2)          # taille au sol : Mercator dilate de 1 / cos(latitude)
+        records.append(B3.make_v3_record(f"macro_{region}_{z}_{x}_{y}_q{qi}", src.name, continent, "synthetic", macro_block_split(z, x, y),
+                                         "EPSG:3857", {
+            "rgb": rgb, "inst": inst, "flt": flt, "plate": plate, "ink_bm": B3.pack_ink_bitmask(ink7),
+            "has_fault_gt": src.faults is not None, "regime": regime, "meta": meta, "units": G.inst_units(src, inst, Uf),
+        }))
     return records
 
 
 def _fetch_and_render_one(args):
     region, continent, z, x, y, n_crops, seed = args
     url = f"https://tiles.macrostrat.org/carto/{z}/{x}/{y}.mvt"
+    raw = b""
     for attempt in range(3):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "arkheox-rix-v4/1.0"})
             with urllib.request.urlopen(req, timeout=18) as r:
                 raw = r.read()
-            if len(raw) < 200:
-                return []
-            return render_macrostrat_mvt(raw, region, continent, z, x, y, n_crops=n_crops, seed=seed)
-        except Exception:
-            if attempt == 2:
-                return []
+            break
+        except (OSError, http.client.HTTPException):
             time.sleep(0.5 * (attempt + 1))
-    return []
+    if len(raw) < 200:
+        return []
+    try:
+        return render_macrostrat_mvt(raw, region, continent, z, x, y, n_crops=n_crops, seed=seed)
+    except Exception as err:                                # une tuile illisible n'arrête pas la construction, mais elle se voit
+        print(f"  [Macrostrat] {region} {z}/{x}/{y} rejetée : {type(err).__name__}: {err}", flush=True)
+        return []
 
 
 def build_macrostrat_pillar(out_dir: Path, target_tiles: int = 36000, workers: int = 16, smoke: bool = False):
@@ -393,7 +372,7 @@ def build_macrostrat_pillar(out_dir: Path, target_tiles: int = 36000, workers: i
         x0, y1 = lonlat_to_tile(lon0, lat0, z)
         x1, y0 = lonlat_to_tile(lon1, lat1, z)
         coords = [(x, y) for x in range(min(x0, x1), max(x0, x1) + 1) for y in range(min(y0, y1), max(y0, y1) + 1)]
-        random.Random(hash(reg) & 0xFFFFFFFF).shuffle(coords)
+        random.Random(f"jobs_{reg}").shuffle(coords)
         per_region_jobs[(reg, cont, z)] = coords
 
     if smoke:
@@ -414,7 +393,7 @@ def build_macrostrat_pillar(out_dir: Path, target_tiles: int = 36000, workers: i
     for (reg, cont, z), coords in per_region_jobs.items():
         by_cont.setdefault(cont, []).extend([(reg, cont, z, x, y, 4, 50000 + i) for i, (x, y) in enumerate(coords)])
     for cont in by_cont:
-        random.Random(42 + hash(cont)).shuffle(by_cont[cont])
+        random.Random(f"mix_{cont}").shuffle(by_cont[cont])
 
     per_cont_target = max(500, target_tiles // len(by_cont))
     total_saved = 0

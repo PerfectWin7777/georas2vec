@@ -1,49 +1,34 @@
 # =====================================================================================
 #  GEORAS2VEC : sources vectorielles -> tuiles (scan réaliste, instances, failles)
 #  - tuiles RÉELLES  : scan GMNA + vecteurs USGS alignés
-#  - tuiles SYNTHÉTIQUES : la carte est "imprimée" à partir des polygones, dans le style
-#    d'une vraie carte géologique (couleurs chronostratigraphiques, motifs, contacts,
-#    failles à dents, étiquettes, mer, graticule, rivières...) puis "scannée".
+#  - tuiles SYNTHÉTIQUES : la carte est imprimée encre par encre à partir des polygones puis scannée
+#    (map_renderer.py ; encres, trame et scanner : print_model.py ; fond topographique : topo_base.py ;
+#    lettres : lettering.py). Mesure de ressemblance avec de vrais scans : verify_realism.py.
 #  Vérité terrain commune :
 #    inst   : uint16, 0 = pas de polygone (mer / hors carte), 1..N = composantes connexes
 #             d'une MÊME unité (deux polygones voisins de la même unité = une seule instance,
 #             car aucune limite n'est visible entre eux sur la carte)
 #    faults : uint8 {0,1}, tracé des failles (1 px)
 # =====================================================================================
-import io, json, math, re, zlib, colorsys
-from functools import lru_cache
+import io, json, re, sys, zlib, colorsys
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pandas as pd
 import geopandas as gpd
-import matplotlib
 from shapely.geometry import box
 from shapely.validation import make_valid
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 from scipy import ndimage as ndi
-from skimage.measure import label as cc_label, find_contours
-from PIL import Image, ImageDraw, ImageFont
+from skimage.measure import label as cc_label
+from PIL import Image, ImageDraw
 
-TILE, SS = 512, 2          # tuile finale 512 px, rendu interne sur-échantillonné x2 (anti-crénelage)
-R = TILE * SS
-
-# ------------------------------------------------------------------ polices
-_FD = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
-FONTS = {
-    "sans": "DejaVuSans.ttf", "bold": "DejaVuSans-Bold.ttf", "ital": "DejaVuSans-Oblique.ttf",
-    "bital": "DejaVuSans-BoldOblique.ttf", "serif": "DejaVuSerif.ttf", "serifi": "DejaVuSerif-Italic.ttf",
-    "serifb": "DejaVuSerif-Bold.ttf", "cond": "DejaVuSansMono.ttf",
-}
-
-
-@lru_cache(maxsize=256)
-def font(name, size):
-    try:
-        return ImageFont.truetype(str(_FD / FONTS[name]), int(size))
-    except Exception:
-        return ImageFont.load_default()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import map_renderer as MR
+import topo_base as TB
+from map_renderer import CANVAS, N, PAD, SS, TILE      # tuile 512 px, marge 40 px, rendu interne x4
 
 
 def _seed(*parts):
@@ -141,6 +126,15 @@ class Source:
             self.lut_rgb[uid] = r.rgb
         self.codes = tab["code"].to_dict()
         self.pref = tab["pref"].to_dict()
+
+    points = None       # GeoDataFrame optionnel (kind, az, dip) : pendages, sondages, carrières
+
+    def points_px(self, x0, y1, w, m):
+        """Mesures structurales réelles de la fenêtre en px internes, ou None si la source n'en a pas."""
+        if self.points is None:
+            return None
+        p = self.points.cx[x0:x0 + w, y1 - w:y1]
+        return [((g.x - x0) / m, (y1 - g.y) / m, k, float(a), int(d)) for g, k, a, d in zip(p.geometry, p.kind, p.az, p.dip)]
 
     def unit_meta(self, uid):
         r = self.tab.loc[uid]
@@ -309,17 +303,21 @@ def generalize(U, s=1, min_area=MMU_AREA, min_rad=MMU_RAD, passes=3):
             break
         area = np.bincount(lab.ravel(), minlength=n + 1)
         b = np.zeros(lab.shape, bool)
-        b[:, 1:] |= lab[:, 1:] != lab[:, :-1]; b[:, :-1] |= lab[:, 1:] != lab[:, :-1]
-        b[1:, :] |= lab[1:, :] != lab[:-1, :]; b[:-1, :] |= lab[1:, :] != lab[:-1, :]
-        dist = ndi.distance_transform_edt(~b)
-        rad = np.zeros(n + 1); rad[1:] = ndi.maximum(dist, lab, np.arange(1, n + 1))
-        small = (area < min_area * s * s) | (rad < min_rad * s)
+        d = lab[:, 1:] != lab[:, :-1]
+        b[:, 1:] |= d; b[:, :-1] |= d
+        d = lab[1:, :] != lab[:-1, :]
+        b[1:, :] |= d; b[:-1, :] |= d
+        dist = cv2.distanceTransform((~b).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+        core = np.bincount(lab[dist >= min_rad * s], minlength=n + 1) > 0     # le polygone contient un disque de rayon min_rad
+        small = (area < min_area * s * s) | ~core
         small[0] = False
         rm = small[lab]
         if not rm.any() or rm.all():
             break
-        _, (iy, ix) = ndi.distance_transform_edt(rm, return_indices=True)
-        U = U[iy, ix]
+        _, near = cv2.distanceTransformWithLabels(rm.astype(np.uint8), cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+        val = np.zeros(int(near.max()) + 1, U.dtype)
+        val[near[~rm]] = U[~rm]
+        U = np.where(rm, val[near], U)
     return U
 
 
@@ -340,460 +338,29 @@ def faults_gt(lines, scale=1.0, n=TILE):
 
 
 # =====================================================================================
-#  RENDU "CARTE GÉOLOGIQUE IMPRIMÉE"
+#  RENDU : voir map_renderer.py (plaques d'encre, fond topographique, papier, scanner)
 # =====================================================================================
-SEA_WORDS = ["PACIFIC OCEAN", "ATLANTIC OCEAN", "SEA", "GULF", "BAY", "BASIN", "LAKE", "STRAIT", "OCEAN",
-             "INDIAN OCEAN", "CORAL SEA", "MER", "GOLFE", "LAC", "SOUND", "CHANNEL", "TROUGH", "ABYSSAL PLAIN"]
-LAND_WORDS = ["MOUNTAINS", "PLATEAU", "RANGE", "BASIN", "SHIELD", "PLAIN", "DESERT", "VALLEY", "HIGHLANDS", "MASSIF"]
-SYL = ["ka", "ri", "mo", "ton", "ber", "ville", "lin", "sa", "na", "port", "ford", "dor", "ve", "la", "mar", "zan",
-       "gu", "el", "ash", "wa", "bur", "go", "ta", "ne", "kel", "an", "os", "ru", "mi", "hol"]
-
-
-def _rname(rng, k=None):
-    k = k or rng.integers(2, 4)
-    return "".join(rng.choice(SYL) for _ in range(k)).capitalize()
-
-
-def edition(rng):
-    """Style d'une 'édition' de carte (tiré à chaque tuile)."""
-    e = {}
-    e["palette"] = "legend" if rng.random() < 0.8 else "random"
-    e["light"] = rng.uniform(0.0, 0.4)
-    e["sat"] = rng.uniform(0.7, 1.1)
-    e["hue"] = rng.uniform(-0.03, 0.03)
-    e["jit"] = rng.uniform(0.01, 0.06)
-    e["sea"] = [(228, 229, 238), (214, 233, 245), (255, 255, 255), (236, 240, 232), (200, 222, 240)][rng.integers(5)]
-    e["contacts"] = rng.random() > 0.06
-    e["c_w"] = int(rng.choice([1, 2, 2, 2, 3]))                     # en px internes (x2)
-    e["c_col"] = tuple(int(v) for v in rng.integers(20, 80, 3))
-    e["c_dash"] = rng.uniform(0, 0.15)
-    e["coast"] = rng.random() < 0.85
-    e["coast_col"] = (int(rng.integers(40, 110)), int(rng.integers(140, 190)), int(rng.integers(200, 240)))
-    e["f_w"] = int(rng.choice([3, 4, 5, 6]))
-    e["f_col"] = (0, 0, 0) if rng.random() < 0.75 else ((int(rng.integers(150, 220)), 0, 0) if rng.random() < .7 else (60, 60, 60))
-    e["pattern_p"] = rng.uniform(0.05, 0.35)
-    e["label_p"] = rng.uniform(0.3, 0.95) if rng.random() < 0.9 else 0.0
-    e["label_font"] = rng.choice(["sans", "sans", "bold", "serif", "ital"])
-    e["label_size"] = rng.uniform(11, 22)
-    e["label_col"] = tuple(int(v) for v in rng.integers(0, 70, 3))
-    e["scan"] = rng.random() < 0.35
-    return e
-
-
-def _palette(src, uids, e, rng, ed_seed):
-    lut = {}
-    if e["palette"] == "mono":     # piège : TOUTES les unités de la même couleur, seuls les contacts les séparent
-        c = np.array(colorsys.hsv_to_rgb(rng.random(), rng.uniform(0.15, 0.5), rng.uniform(0.75, 0.95)), np.float32) * 255
-        return {u: c.copy() for u in uids}
-    if e["palette"] == "random":   # couleurs bien séparées, attribuées au hasard (le réseau n'apprend pas "couleur = unité")
-        n = max(len(uids), 1)
-        style = rng.choice(["pastel", "vif", "moyen"])
-        s_lo, s_hi, v_lo, v_hi = {"pastel": (0.25, 0.45, 0.85, 0.97), "vif": (0.5, 0.75, 0.8, 0.95),
-                                  "moyen": (0.35, 0.65, 0.65, 0.9)}[style]
-        off = rng.random()
-        hues = [(off + i / n) % 1.0 for i in range(n)]
-        rng.shuffle(hues)
-        for i, (u, h) in enumerate(zip(uids, hues)):
-            v = v_hi if i % 2 == 0 else v_lo
-            lut[u] = np.array(colorsys.hsv_to_rgb(h, rng.uniform(s_lo, s_hi), v), np.float32) * 255
-        return lut
-    for u in uids:
-        r = np.random.default_rng(_seed(ed_seed, src.name, u))
-        h, s, v = colorsys.rgb_to_hsv(*(src.lut_rgb[u] / 255))
-        h = (h + e["hue"] + r.normal(0, e["jit"] * 0.5)) % 1
-        s = np.clip(s * e["sat"] * r.uniform(1 - e["jit"] * 3, 1 + e["jit"] * 2), 0, 1)
-        v = np.clip(v * r.uniform(1 - e["jit"] * 2, 1 + e["jit"]), 0, 1)
-        c = np.array(colorsys.hsv_to_rgb(h, s, v), np.float32) * 255
-        lut[u] = _mix(c, (255, 255, 255), np.clip(e["light"] + r.normal(0, 0.05), 0, 0.7))
-    return lut
-
-
-def _glyph_tile(kind, s, rng):
-    """Motif élémentaire (s x s) répété par np.tile -> masque booléen R x R."""
-    im = Image.new("L", (s, s), 0)
-    d = ImageDraw.Draw(im)
-    c, k = s / 2, s * rng.uniform(0.18, 0.3)
-    if kind == "dots":
-        r = max(1.2, s * rng.uniform(0.07, 0.14))
-        d.ellipse([c - r, c - r, c + r, c + r], fill=1)
-    elif kind == "v":
-        d.line([(c - k, c - k), (c, c + k), (c + k, c - k)], fill=1, width=2)
-    elif kind == "tri":
-        d.polygon([(c - k, c + k), (c + k, c + k), (c, c - k)], fill=1)
-    elif kind == "cross":
-        d.line([(c - k, c), (c + k, c)], fill=1, width=2)
-        d.line([(c, c - k), (c, c + k)], fill=1, width=2)
-    elif kind == "dash":
-        d.line([(c - k, c), (c + k, c)], fill=1, width=2)
-    m = np.asarray(im, bool)
-    m2 = np.concatenate([m, np.roll(m, s // 2, axis=1)], 0)   # rangées décalées
-    full = np.tile(m2, (R // (2 * s) + 2, R // s + 2))
-    oy, ox = rng.integers(0, 2 * s), rng.integers(0, s)
-    return full[oy:oy + R, ox:ox + R]
-
-
-def _pattern_mask(kind, rng):
-    yy, xx = np.mgrid[:R, :R]
-    if kind == "lines":
-        per, w = rng.integers(14, 30), rng.integers(2, 4)
-        a = rng.choice([np.pi / 4, -np.pi / 4, 0, np.pi / 2, np.pi / 3])
-        return ((xx * np.cos(a) + yy * np.sin(a)) % per) < w
-    if kind == "grid":
-        per = rng.integers(18, 34)
-        return ((xx % per) < 2) | ((yy % per) < 2)
-    return _glyph_tile(kind, int(rng.integers(14, 30)), rng)
-
-
-def _resample(xs, ys, step):
-    seg = np.hypot(np.diff(xs), np.diff(ys))
-    L = np.concatenate([[0], np.cumsum(seg)])
-    if L[-1] < step:
-        return None
-    t = np.arange(0, L[-1], step)
-    return np.interp(t, L, xs), np.interp(t, L, ys)
-
-
-def _draw_fault(d, xs, ys, kind, concealed, w, col, rng, side):
-    pts = list(zip(xs, ys))
-    if concealed:
-        rs = _resample(xs, ys, 3)
-        if rs is None:
-            return
-        X, Y = rs
-        on, off = (8, 6) if rng.random() < 0.6 else (2, 4)
-        i = 0
-        while i < len(X) - 1:
-            j = min(i + on, len(X) - 1)
-            d.line(list(zip(X[i:j + 1], Y[i:j + 1])), fill=col, width=max(2, w - 1))
-            i = j + off
-    else:
-        d.line(pts, fill=col, width=w, joint="curve")
-    if kind in ("thrust", "normal"):
-        rs = _resample(xs, ys, 2)
-        if rs is None:
-            return
-        X, Y = rs
-        gap = int(rng.integers(14, 24)) if kind == "thrust" else int(rng.integers(30, 50))
-        for i in range(gap // 2, len(X) - 3, gap):
-            tx, ty = X[i + 2] - X[i], Y[i + 2] - Y[i]
-            n = math.hypot(tx, ty) or 1
-            tx, ty = tx / n, ty / n
-            nx, ny = -ty * side, tx * side
-            h = w * 1.9
-            if kind == "thrust":
-                d.polygon([(X[i] - tx * h * .7, Y[i] - ty * h * .7), (X[i] + tx * h * .7, Y[i] + ty * h * .7),
-                           (X[i] + nx * h * 1.3, Y[i] + ny * h * 1.3)], fill=col)
-            else:
-                ex, ey = X[i] + nx * h * 1.6, Y[i] + ny * h * 1.6
-                d.line([(X[i], Y[i]), (ex, ey)], fill=col, width=max(2, w // 2))
-                r = w * 0.8
-                d.ellipse([ex - r, ey - r, ex + r, ey + r], fill=col)
-
-
-def _random_curve(rng, wiggle=0.12, step=6):
-    side = rng.integers(4)
-    p = rng.uniform(0, R)
-    x, y, a = [(p, 0, np.pi / 2), (R, p, np.pi), (p, R, -np.pi / 2), (0, p, 0)][side]
-    a += rng.uniform(-0.7, 0.7)
-    xs, ys, da = [x], [y], 0.0
-    for _ in range(4 * R // step):
-        da = 0.85 * da + rng.normal(0, wiggle)
-        a += da * 0.3
-        x, y = x + step * np.cos(a), y + step * np.sin(a)
-        xs.append(x); ys.append(y)
-        if not (-20 < x < R + 20 and -20 < y < R + 20):
-            break
-    return np.array(xs), np.array(ys)
-
-
-def _dashed(d, xs, ys, col, w, on, off):
-    rs = _resample(xs, ys, 2)
-    if rs is None:
-        return
-    X, Y = rs
-    i = 0
-    while i < len(X) - 1:
-        j = min(i + on, len(X) - 1)
-        d.line(list(zip(X[i:j + 1], Y[i:j + 1])), fill=col, width=w)
-        i = j + off
-
-
-def _spaced(t):
-    return " ".join(t) if len(t) < 12 else t
-
-
-# Classes d'encre (mode layers) : 0 aucune, 1 contact, 2 côte, 3 faille, 4 texte / étiquette / trait de rappel,
-# 5 autre trait (isobathe, graticule, rivière, frontière). Le fond topographique (topo_aug) ajoute la classe 6.
-INK_CLASSES = ["none", "contact", "coast", "fault", "text", "other_line", "topo"]
-
-
-def render_map(src, U, lines, rng, px_m, overrides=None, layers=False):
-    """U : uid (R x R) ; lines : failles en px internes. Retourne l'image RGB uint8 (TILE x TILE).
-    overrides : force des paramètres d'édition (ex. palette='mono', pattern_p=1.0 pour les jeux 'pièges').
-    layers=True : renvoie en plus ed["_plate"] (la même carte sans aucune encre, mêmes impression et numérisation) et
-    ed["_ink"] (classe d'encre par pixel, voir INK_CLASSES). Les tirages aléatoires sont identiques à layers=False."""
-    e = edition(rng)
-    e.update(overrides or {})
-    ed_seed = int(rng.integers(1 << 30))
+def render_map(src, U, lines, rng, px_m, overrides=None, layers=False, window=None, topo="auto"):
+    """U : uid (N x N px internes, marge PAD comprise) ; lines : failles dans le même repère. Retourne (rgb TILE x TILE, édition).
+    window = (x0, y1) du coin haut-gauche du canevas en mètres : sert à chercher le vrai fond topographique de l'endroit.
+    overrides : force des choix d'édition (style, palette='mono', contacts=False, topo, hillshade, age, fold, quality...).
+    topo : 'auto', 'offline' (jamais de réseau), None, ou un topo_base.Topo déjà prêt."""
     uids = [int(u) for u in np.unique(U) if u > 0]
-    lut = _palette(src, uids, e, rng, ed_seed)
-    LUT = np.zeros((max(uids + [0]) + 1, 3), np.float32)
-    LUT[0] = e["sea"]
-    for u, c in lut.items():
-        LUT[u] = c
-    img = LUT[U]
-    land = U > 0
-
-    # --- motifs (pointillés, hachures, V volcaniques, croix plutoniques, triangles)
-    masks = {}
-    for u in uids:
-        pref = src.pref.get(u)
-        r = np.random.default_rng(_seed(ed_seed, "pat", u))
-        p = e["pattern_p"] * (2.2 if pref else 1)
-        if p < 1 and r.random() > p:
-            continue
-        kind = pref if (pref and r.random() < 0.7) else r.choice(["dots", "lines", "lines", "v", "tri", "dash", "grid", "cross"])
-        if kind not in masks:
-            masks[kind] = _pattern_mask(kind, rng)
-        m = (U == u) & masks[kind]
-        if kind == "tri" and r.random() < 0.5:
-            col = np.array([r.integers(180, 240), r.integers(0, 60), r.integers(40, 100)], np.float32)
-        elif r.random() < 0.3:
-            col = np.array([r.integers(120, 180), r.integers(60, 110), r.integers(20, 60)], np.float32)
-        else:
-            col = LUT[u] * r.uniform(0.45, 0.75)
-        img[m] = col
-
-    plate = img.copy() if layers else None
-    ink = np.zeros(U.shape, np.uint8) if layers else None
-
-    # --- contacts géologiques
-    if e["contacts"]:
-        b = np.zeros_like(land)
-        b[:, 1:] |= U[:, 1:] != U[:, :-1]
-        b[1:, :] |= U[1:, :] != U[:-1, :]
-        land_up = np.zeros_like(land); land_up[1:, :] = land[:-1, :]
-        land_left = np.zeros_like(land); land_left[:, 1:] = land[:, :-1]
-        b &= land | land_up | land_left
-        coast = np.zeros_like(land)
-        coast[:, 1:] |= land[:, 1:] != land[:, :-1]
-        coast[1:, :] |= land[1:, :] != land[:-1, :]
-        b &= ~coast
-        if e["c_w"] > 1:
-            b = ndi.binary_dilation(b, iterations=e["c_w"] - 1)
-        if e["c_dash"] > 0.02:
-            dashed_units = [u for u in uids if np.random.default_rng(_seed(ed_seed, "d", u)).random() < e["c_dash"]]
-            if dashed_units:
-                yy, xx = np.mgrid[:R, :R]
-                dz = ndi.binary_dilation(np.isin(U, dashed_units), iterations=2)
-                b &= ~(dz & (((xx + yy) // 10) % 2 == 0))
-        img[b] = e["c_col"]
-        if layers:
-            ink[b] = 1
-        if e["coast"]:
-            cw = int(rng.integers(2, 5))
-            cm = ndi.binary_dilation(coast, iterations=cw - 1) if cw > 1 else coast
-            img[cm] = e["coast_col"]
-            if layers:
-                ink[cm] = 2
-
-    sea_frac = 1 - land.mean()
-    im = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
-    d = ImageDraw.Draw(im)
-    last = [np.asarray(im).copy()] if layers else None
-
-    def mark(cls):          # mode layers : les pixels modifiés depuis le dernier appel reçoivent la classe cls
-        if layers:
-            a = np.asarray(im)
-            ink[(a != last[0]).any(-1)] = cls
-            last[0] = a.copy()
-
-    texts = []   # tous les textes imprimés : {"k": "u" (code d'unité) / "o" (autre), "b": boîte, "t": point désigné}
-
-    def note(kind, xy, t, f, target=None, **kw):
-        b = d.textbbox(xy, t, font=f, **kw)
-        rec = {"k": kind, "b": [round(v / SS, 1) for v in b], "s": t}
-        if target is not None:
-            rec["t"] = [round(target[0] / SS, 1), round(target[1] / SS, 1)]
-        texts.append(rec)
-
-    # --- mer : isobathes + grands noms bleus
-    if sea_frac > 0.1 and rng.random() < 0.6:
-        noise = ndi.gaussian_filter(rng.normal(size=(R // 8, R // 8)), rng.uniform(3, 7))
-        noise = ndi.zoom(noise, 8, order=1)
-        col = (int(rng.integers(90, 160)), int(rng.integers(170, 210)), int(rng.integers(215, 245)))
-        for lev in np.quantile(noise, rng.uniform(0.2, 0.8, rng.integers(1, 4))):
-            for c in find_contours(noise, lev):
-                if len(c) < 30:
-                    continue
-                keep = ~land[np.clip(c[:, 0].astype(int), 0, R - 1), np.clip(c[:, 1].astype(int), 0, R - 1)]
-                c = c[keep]
-                if len(c) > 30:
-                    _dashed(d, c[:, 1], c[:, 0], col, 2, 10, 6) if rng.random() < .5 else d.line(list(zip(c[:, 1], c[:, 0])), fill=col, width=2)
-    mark(5)
-    if sea_frac > 0.25 and rng.random() < 0.6:
-        ys, xs = np.nonzero(~land[::16, ::16])
-        if len(ys):
-            k = rng.integers(len(ys))
-            t = rng.choice(SEA_WORDS)
-            t = _spaced(t) if rng.random() < .7 else t
-            f = font(rng.choice(["bital", "serifi", "ital"]), rng.uniform(30, 70))
-            xy = (xs[k] * 16 - rng.uniform(0, 300), ys[k] * 16)
-            d.text(xy, t, font=f, fill=(int(rng.integers(20, 80)), int(rng.integers(80, 140)), int(rng.integers(170, 220))))
-            note("o", xy, t, f)
-
-    mark(4)
-    # --- graticule (méridiens / parallèles) + degrés
-    grat_labels = []
-    for _ in range(rng.integers(0, 3)):
-        col = tuple(int(v) for v in (rng.integers(0, 90, 3) if rng.random() < .6 else (rng.integers(150, 210), 120, rng.integers(150, 210))))
-        a, b2 = rng.uniform(0, R, 2)
-        if rng.random() < 0.5:
-            d.line([(a, 0), (b2, R)], fill=col, width=int(rng.integers(1, 3)))
-            lab_xy = (a + 6, rng.uniform(20, R - 40))
-        else:
-            d.line([(0, a), (R, b2)], fill=col, width=int(rng.integers(1, 3)))
-            lab_xy = (rng.uniform(20, R - 80), a + 6)
-        if rng.random() < 0.5:
-            t, f = f"{rng.integers(0, 180)}°", font("bold", rng.uniform(22, 40))
-            grat_labels.append((lab_xy, t, f, col))
-
-    mark(5)
-    for lab_xy, t, f, col in grat_labels:
-        d.text(lab_xy, t, font=f, fill=col)
-        note("o", lab_xy, t, f)
-    mark(4)
-    # --- rivières
-    if rng.random() < 0.55:
-        col = (int(rng.integers(60, 130)), int(rng.integers(150, 200)), int(rng.integers(210, 245)))
-        for _ in range(rng.integers(1, 5)):
-            xs, ys = _random_curve(rng, wiggle=0.2, step=5)
-            d.line(list(zip(xs, ys)), fill=col, width=int(rng.integers(2, 4)), joint="curve")
-
-    mark(5)
-    # --- frontières politiques (tirets colorés)
-    if rng.random() < 0.35:
-        col = [(200, 120, 200), (170, 110, 60), (150, 90, 170), (230, 150, 60), (120, 120, 120)][rng.integers(5)]
-        xs, ys = _random_curve(rng, wiggle=0.08, step=8)
-        _dashed(d, xs, ys, col, int(rng.integers(4, 9)), int(rng.integers(8, 20)), int(rng.integers(4, 10)))
-
-    mark(5)
-    # --- failles
-    for xs, ys, kind, conc in lines:
-        r = np.random.default_rng(_seed(ed_seed, "f", round(float(xs[0]), 1), round(float(ys[0]), 1)))
-        if kind == "generic" and r.random() < 0.15:
-            kind = r.choice(["thrust", "normal"])
-        _draw_fault(d, xs, ys, kind, conc, e["f_w"], e["f_col"], r, 1 if r.random() < .5 else -1)
-
-    mark(3)
-    # --- étiquettes d'unités (au point le plus intérieur de chaque instance, + traits de rappel)
-    if e["label_p"] > 0 and uids:
-        inst = cc_label(U, background=0, connectivity=1)
-        n = inst.max()
-        if n:
-            bd = np.zeros(inst.shape, bool)
-            bd[:, 1:] |= inst[:, 1:] != inst[:, :-1]; bd[:, :-1] |= inst[:, 1:] != inst[:, :-1]
-            bd[1:, :] |= inst[1:, :] != inst[:-1, :]; bd[:-1, :] |= inst[1:, :] != inst[:-1, :]
-            dist = ndi.distance_transform_edt((inst > 0) & ~bd)
-            idx = np.arange(1, n + 1)
-            pos = ndi.maximum_position(dist, inst, idx)
-            val = ndi.maximum(dist, inst, idx)
-            uid_of = ndi.maximum(U, inst, idx)
-            fs = int(e["label_size"] * SS)
-            f = font(e["label_font"], fs)
-            placed = []
-            for (py, px), v, u in zip(pos, val, uid_of):
-                if rng.random() > e["label_p"]:
-                    continue
-                t = str(src.codes.get(int(u), ""))[:8]
-                if not t or t == "nan":
-                    continue
-                if e["label_font"] == "bold" and rng.random() < .3:
-                    t = t.upper()
-                tw = d.textlength(t, font=f)
-                r_ = rng.random()
-                if v > fs * 0.8:                                   # l'étiquette tient dans le polygone
-                    x, y = px - tw / 2, py - fs / 2
-                elif v > 2 and r_ < 0.45:                          # trop petit : étiquette à côté + trait de rappel
-                    ang = rng.uniform(0, 2 * np.pi)
-                    L = rng.uniform(30, 110)
-                    cx_, cy_ = px + L * np.cos(ang), py + L * np.sin(ang)
-                    x, y = cx_ - tw / 2, cy_ - fs / 2
-                    ax_ = min(max(px, x), x + tw)                  # point d'attache : bord de la boîte le plus proche
-                    ay_ = min(max(py, y), y + fs)
-                    d.line([(px, py), (ax_, ay_)], fill=e["label_col"], width=2)
-                elif v > 2 and r_ < 0.75:                          # trop petit : étiquette qui déborde du polygone
-                    x, y = px - tw / 2 + rng.uniform(-tw / 3, tw / 3), py - fs / 2 + rng.uniform(-fs / 3, fs / 3)
-                else:
-                    continue
-                bb = (x - 2, y - 2, x + tw + 2, y + fs + 2)
-                if any(not (bb[2] < q[0] or bb[0] > q[2] or bb[3] < q[1] or bb[1] > q[3]) for q in placed):
-                    continue
-                placed.append(bb)
-                if rng.random() < 0.15:   # halo blanc
-                    d.text((x, y), t, font=f, fill=e["label_col"], stroke_width=3, stroke_fill=(255, 255, 255))
-                else:
-                    d.text((x, y), t, font=f, fill=e["label_col"])
-                note("u", (x, y), t, f, target=(px, py))
-
-    # --- villes et grands noms de régions (distracteurs)
-    for _ in range(rng.integers(0, 4)):
-        x, y = rng.uniform(20, R - 200), rng.uniform(20, R - 40)
-        d.ellipse([x - 5, y - 5, x + 5, y + 5], fill=(0, 0, 0), outline=(255, 255, 255))
-        t, f = _rname(rng), font(rng.choice(["sans", "ital"]), rng.uniform(18, 26))
-        d.text((x + 10, y - 14), t, font=f, fill=(20, 20, 20))
-        note("o", (x + 10, y - 14), t, f)
-    if rng.random() < 0.15:
-        t, f = _spaced(rng.choice(LAND_WORDS)), font("bold", rng.uniform(28, 50))
-        xy = (rng.uniform(0, R / 2), rng.uniform(0, R - 60))
-        d.text(xy, t, font=f, fill=(int(rng.integers(80, 140)), int(rng.integers(50, 90)), int(rng.integers(20, 60))))
-        note("o", xy, t, f)
-
-    mark(4)
-    # --- réduction x2 (anti-crénelage d'impression)
-    flt_ = Image.LANCZOS if rng.random() < .5 else Image.BOX
-    im = im.resize((TILE, TILE), flt_)
-    if layers:
-        pim = Image.fromarray(np.clip(plate, 0, 255).astype(np.uint8)).resize((TILE, TILE), flt_)
-        k = R // TILE                     # priorité sémantique : faille > contact > côte > texte > autre trait > aucune
-        prio = np.array([0, 4, 3, 5, 2, 1, 1], np.uint8)
-        inv_cls = np.array([0, 5, 4, 2, 1, 3], np.uint8)
-        ink = inv_cls[prio[ink].reshape(TILE, k, TILE, k).max(axis=(1, 3))]
-
-    # --- impression / numérisation (mêmes tirages, appliqués à la carte et, en mode layers, à la plaque)
-    ims = [im, pim] if layers else [im]
-    if e["scan"]:
-        paper = np.array([rng.uniform(238, 255), rng.uniform(230, 252), rng.uniform(205, 240)], np.float32) / 255
-        gy, gx = np.mgrid[:TILE, :TILE] / TILE
-        grad = (1 - rng.uniform(0, 0.08) * (rng.uniform(-1, 1) * gx + rng.uniform(-1, 1) * gy))[..., None]
-        sig, gam = rng.uniform(0.2, 0.9), None
-        out = []
-        for j, x in enumerate(ims):
-            a = np.asarray(x, np.float32) * paper * grad
-            a = ndi.gaussian_filter(a, (sig,) * 2 + (0,))
-            if j == 0:
-                gam = rng.uniform(0.85, 1.15)
-                noise = rng.normal(0, rng.uniform(0.5, 4), a.shape)
-                shift = (rng.integers(3), rng.choice([-1, 1]), rng.integers(2)) if rng.random() < 0.2 else None
-            a = 255 * (np.clip(a, 0, 255) / 255) ** gam + noise
-            if shift is not None:
-                a[..., shift[0]] = np.roll(a[..., shift[0]], shift[1], axis=shift[2])
-            out.append(Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)))
-        ims = out
-        q = int(rng.integers(50, 92))
+    style = (overrides or {}).get("style") or MR.style_for(px_m)
+    points = None
+    if window is not None:
+        x0, y1 = window
+        w = MR.CANVAS * px_m
+        if topo in ("auto", "offline"):
+            t_rng = np.random.default_rng(int(rng.integers(1 << 31)))
+            topo = None if style == "atlas" and rng.random() < 0.5 else TB.get_topo(
+                src.crs, x0, y1 - w, x0 + w, y1, px_m, t_rng, src.continent, online=topo == "auto")
+        points = src.points_px(x0, y1, w, px_m / SS)
     else:
-        q = int(rng.integers(80, 98)) if rng.random() < .5 else None
-    if q:
-        for j, x in enumerate(ims):
-            buf = io.BytesIO()
-            x.save(buf, "JPEG", quality=q)
-            ims[j] = Image.open(buf).convert("RGB")
-    im = ims[0]
-    ed = {k: (v if isinstance(v, (int, float, str, bool)) else str(v)) for k, v in e.items()}
-    ed["_texts"] = texts
-    if layers:
-        ed["_plate"], ed["_ink"] = np.asarray(ims[1], np.uint8), ink
-    return np.asarray(im, np.uint8), ed
+        topo = None
+    lang = TB.language(src.continent, src.crs)
+    return MR.render(U, lines, {u: src.lut_rgb[u] for u in uids}, src.codes, src.pref, rng, px_m, overrides, layers,
+                     topo=topo, points=points, lang=lang, world=window)
 
 
 # =====================================================================================
@@ -827,9 +394,36 @@ class BlockSplit:
         return s.pop() if len(s) == 1 else None
 
 
-def synth_tile(src, bs, split, rng, max_tries=60, overrides=None, layers=False):
+def tile_from_window(src, x0, y1, px, rng, overrides=None, layers=False, topo="auto", check=None):
+    """Rend la tuile dont le coin haut-gauche est (x0, y1), résolution px (m). Vérité et image viennent du même tableau U.
+    check(Uf) -> False : fenêtre refusée avant le rendu (rend None)."""
+    cx0, cy1 = x0 - PAD * px, y1 + PAD * px
+    U, win = raster_units(src, cx0, cy1, px / SS, N)
+    U = generalize(U, SS)
+    U_ds = U[SS // 2::SS, SS // 2::SS]
+    Uf = generalize(U_ds, 1)       # le sous-échantillonnage peut couper des isthmes fins -> on aligne U avant le rendu
+    diff = U_ds != Uf
+    if diff.any():
+        U = np.where(np.kron(diff, np.ones((SS, SS), bool)), np.kron(Uf, np.ones((SS, SS), Uf.dtype)), U)
+    Uf = Uf[PAD:PAD + TILE, PAD:PAD + TILE]
+    if check is not None and not check(Uf):
+        return None
+    lines = fault_lines_px(src, win, cx0, cy1, px / SS)
+    rgb, ed = render_map(src, U, lines, rng, px, overrides, layers, window=(cx0, cy1), topo=topo)
+    flt = faults_gt(lines, 1 / SS, CANVAS)[PAD:PAD + TILE, PAD:PAD + TILE]
+    texts = ed.pop("_texts", [])
+    meta = {"bounds": [x0, y1 - TILE * px, x0 + TILE * px, y1], "px_size_m": px, "edition": ed, "texts": texts}
+    return rgb, instances(Uf), Uf, flt, meta
+
+
+def synth_tile(src, bs, split, rng, max_tries=60, overrides=None, layers=False, topo="auto"):
     """Tire une fenêtre entièrement contenue dans des blocs du split demandé, et la rend."""
     lo, hi = src.px_range
+
+    def check(Uf):
+        nu = len(np.unique(Uf[Uf > 0]))
+        return (Uf > 0).mean() >= src.min_land and nu >= 2 and not (nu < 4 and rng.random() < 0.6)
+
     for _ in range(max_tries):
         hi_eff = min(hi, 0.9 * bs.b / TILE)          # la fenêtre doit pouvoir tenir dans un bloc
         px = float(np.exp(rng.uniform(np.log(min(lo, hi_eff)), np.log(hi_eff))))
@@ -844,28 +438,9 @@ def synth_tile(src, bs, split, rng, max_tries=60, overrides=None, layers=False):
             x0, y1 = cx - rng.uniform(0.1, 0.9) * ext, cy + rng.uniform(0.1, 0.9) * ext
         if bs.window_split(x0, y1 - ext, x0 + ext, y1) != split:
             continue
-        U, win = raster_units(src, x0, y1, px / SS, R)
-        U = generalize(U, SS)
-        U_ds = U[SS // 2::SS, SS // 2::SS]
-        Uf = generalize(U_ds, 1)   # le sous-échantillonnage peut couper des isthmes fins -> on aligne U avant le rendu
-        diff = U_ds != Uf
-        if diff.any():
-            diff_hi = np.repeat(np.repeat(diff, SS, axis=0), SS, axis=1)
-            Uf_hi = np.repeat(np.repeat(Uf, SS, axis=0), SS, axis=1)
-            U = np.where(diff_hi, Uf_hi, U)
-        land = (Uf > 0).mean()
-        if land < src.min_land:
-            continue
-        nu = len(np.unique(Uf[Uf > 0]))
-        if nu < 2 or (nu < 4 and rng.random() < 0.6):
-            continue
-        lines = fault_lines_px(src, win, x0, y1, px / SS)
-        rgb, ed = render_map(src, U, lines, rng, px, overrides, layers)
-        inst = instances(Uf)
-        flt = faults_gt(lines, 1 / SS)
-        texts = ed.pop("_texts", [])
-        meta = {"bounds": [x0, y1 - ext, x0 + ext, y1], "px_size_m": px, "edition": ed, "texts": texts}
-        return rgb, inst, Uf, flt, meta
+        res = tile_from_window(src, x0, y1, px, rng, overrides, layers, topo, check)
+        if res is not None:
+            return res
     return None
 
 

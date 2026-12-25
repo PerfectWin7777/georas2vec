@@ -1,10 +1,10 @@
-# Jeu « couches » : tuile imprimée -> plaque couleur propre + encre étiquetée (+ fond topo sur ~50 %), instances, failles.
+# Jeu « couches » : tuile imprimée -> plaque couleur propre + encre étiquetée (fond topo imprimé sur au moins la moitié), instances, failles.
 #   python build_layers.py N_PAR_SOURCE  -> ../layers_ds/<source>.parquet
-import os, io, sys, pickle, random, numpy as np, pandas as pd, multiprocessing as mp
+import os, io, sys, pickle, numpy as np, pandas as pd, multiprocessing as mp
 from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dataset"))
-import build_tiles as G, topo_aug as TA
+import build_tiles as G
 OUT = "../layers_ds"; S = {}
 # srcs*.pkl : dictionnaires {nom: source} chargés une fois avec build_tiles.load_* (sources vectorielles du jeu de données)
 for f in ("srcs.pkl", "srcs2.pkl"):
@@ -20,13 +20,10 @@ def job(args):
     name, split, i = args
     rng = np.random.default_rng(G._seed(77, name, split, i))
     for _ in range(20):
-        r = G.synth_tile(S[name], BS[name], split, rng, layers=True)
+        r = G.synth_tile(S[name], BS[name], split, rng, overrides={"topo": True} if rng.random() < 0.5 else None, layers=True)
         if r is None:
             continue
-        rgb, inst, Uf, flt, meta = r; ed = meta["edition"]; ink = ed["_ink"].copy(); plate = ed["_plate"]
-        if rng.random() < 0.5:
-            rgb2 = TA.topo_overlay(rgb, random.Random(int(rng.integers(1 << 30))))
-            ink[(np.abs(rgb2.astype(int) - rgb).sum(-1) > 24) & (ink == 0)] = 6; rgb = rgb2
+        rgb, inst, Uf, flt, meta = r; ed = meta["edition"]; ink = ed["_ink"]; plate = ed["_plate"]
         return dict(id=f"{name}_{split}_{i:05d}", source=S[name].name, split=split, image=png(rgb), plate=png(plate),
                     ink=png(ink), instances=png(inst.astype(np.uint16), "I;16"), faults=png((flt > 0).astype(np.uint8) * 255))
     return None
