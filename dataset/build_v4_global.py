@@ -243,7 +243,10 @@ def render_macrostrat_mvt(raw_bytes: bytes, region: str, continent: str, z: int,
         lid = props.get("legend_id") or props.get("map_id") or next_inst
         if lid not in legend_colors:
             c = hex_to_rgb(props.get("color", ""), rng)
-            c = tuple(int(np.clip(ch + rng.randint(-10, 10), 25, 250)) for ch in c)
+            # Désaturation / pastelisation douce vers une palette d'imprimerie papier réaliste
+            paper = (242, 238, 226)
+            blend = rng.uniform(0.12, 0.35)
+            c = tuple(int(np.clip(ch * (1.0 - blend) + p * blend + rng.randint(-8, 8), 35, 246)) for ch, p in zip(c, paper))
             legend_colors[lid] = c
         col = legend_colors[lid]
 
@@ -316,7 +319,11 @@ def render_macrostrat_mvt(raw_bytes: bytes, region: str, continent: str, z: int,
     records = []
     for qi, (y0, x0) in enumerate(quads[:n_crops]):
         c_inst = inst_full[y0 : y0 + 512, x0 : x0 + 512].copy()
-        if (c_inst > 0).mean() < 0.30 or len(np.unique(c_inst[c_inst > 0])) < 2:
+        land = c_inst > 0
+        if land.mean() < 0.35:
+            continue
+        u_vals, u_cnts = np.unique(c_inst[land], return_counts=True)
+        if len(u_vals) < 5 or (u_cnts.max() / float(u_cnts.sum())) > 0.85:
             continue
         _, inv = np.unique(c_inst, return_inverse=True)
         c_inst_rel = inv.reshape(512, 512).astype(np.int32)
