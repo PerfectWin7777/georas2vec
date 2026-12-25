@@ -25,8 +25,10 @@ try:
         CoordAtt,
         RelationalAffinityHead,
         StripFaultHead,
+        UnitEmbedHead,
         focal_tversky_loss,
         soft_cldice_loss,
+        unit_embed_contrastive_loss,
     )
 except ImportError:
     from gc_model import CFG as BASE_CFG, OFFSETS as BASE_OFFSETS, rgb2lab
@@ -35,8 +37,10 @@ except ImportError:
         CoordAtt,
         RelationalAffinityHead,
         StripFaultHead,
+        UnitEmbedHead,
         focal_tversky_loss,
         soft_cldice_loss,
+        unit_embed_contrastive_loss,
     )
 
 OFFSETS_V2 = list(BASE_OFFSETS)
@@ -59,6 +63,8 @@ DEFAULT_CFG_V2 = dict(
     relational_ink_barrier=True,
     emb_dim=16,
     fault_strip=True,
+    unit_embed=False,
+    unit_embed_dim=16,
     input="rgb+lab",
     offsets=OFFSETS_V2,
     n_short=2,
@@ -164,6 +170,11 @@ class GeoRas2VecV2(nn.Module):
             else None
         )
         self.fault_head = StripFaultHead(dec_ch, mid_ch=24, detach_trunk=True, zero_init=False) if self.cfg.get("fault_strip", False) else None
+        self.unit_embed_head = (
+            UnitEmbedHead(dec_ch, emb_dim=int(self.cfg.get("unit_embed_dim", 16)), detach_trunk=True)
+            if self.cfg.get("unit_embed", False)
+            else None
+        )
 
     def set_separator_trainable(self, trainable: bool, freeze_bn: bool = True):
         self.freeze_sep = not trainable
@@ -188,7 +199,7 @@ class GeoRas2VecV2(nn.Module):
                 else:
                     plate, ink = self.sep(x8)
                 ink_p = self.sep.ink_probs(ink)
-                if self.rel_head is not None and self.rel_head.use_lab_delta:
+                if (self.rel_head is not None and self.rel_head.use_lab_delta) or (self.unit_embed_head is not None and return_aux):
                     plate_lab = rgb2lab(plate.float())
                 inp = torch.cat([base, (plate.float() - 0.5) / 0.25, ink_p], dim=1)
             else:
@@ -225,12 +236,15 @@ class GeoRas2VecV2(nn.Module):
         if not return_aux:
             return main
 
+        unit_emb = self.unit_embed_head(dec_feat, raw_lab, plate_lab=plate_lab) if self.unit_embed_head is not None else None
+
         return {
             "main": main,
             "aff": aff,
             "fault": flt,
             "fault_base": flt_base if self.fault_head is not None else None,
             "d_emb": d_emb,
+            "unit_emb": unit_emb,
             "boundary": aux_bd,
             "fault_types": aux_ft,
             "plate": plate,
@@ -290,7 +304,7 @@ class GeoRas2VecLossV2(nn.Module):
     """
 
     def __init__(self, fault_pos_weight=10.0, w_fault=0.55, w_boundary=0.15, w_sep=0.15,
-                 w_emb=0.0, w_cldice=0.0, use_tversky=False):
+                 w_emb=0.0, w_cldice=0.0, w_unit_emb=0.0, use_tversky=False):
         super().__init__()
         self.fault_pos_weight = fault_pos_weight
         self.w_fault = w_fault
@@ -298,6 +312,7 @@ class GeoRas2VecLossV2(nn.Module):
         self.w_sep = w_sep
         self.w_emb = w_emb
         self.w_cldice = w_cldice
+        self.w_unit_emb = w_unit_emb
         self.use_tversky = use_tversky
 
     def _fault_loss_one(self, logits, flt_gt, fmask, pw, use_cldice=True, const_denom=True):
@@ -315,7 +330,7 @@ class GeoRas2VecLossV2(nn.Module):
         return loss
 
     def forward(self, out_dict, aff_gt, aff_mask, flt_gt, has_fault_gt=None, bd_gt=None,
-                plate_gt=None, plate_mask=None, ink_gt=None):
+                plate_gt=None, plate_mask=None, ink_gt=None, inst_gt=None):
         aff_logits = out_dict["aff"].float()
         flt_logits = out_dict["fault"].float()
 
@@ -391,6 +406,13 @@ class GeoRas2VecLossV2(nn.Module):
                 )
             total = total + self.w_sep * l_sep
             parts["sep"] = float(l_sep.detach())
+
+        # 5. Tête contrastive d'empreinte d'unité géologique (`v2.3`, découplée du tronc)
+        unit_emb = out_dict.get("unit_emb")
+        if unit_emb is not None and inst_gt is not None and self.w_unit_emb > 0.0:
+            l_ue = unit_embed_contrastive_loss(unit_emb.float(), inst_gt, plate_gt=plate_gt)
+            total = total + self.w_unit_emb * l_ue
+            parts["unit_emb"] = float(l_ue.detach())
 
         parts["total"] = float(total.detach())
         return total, parts

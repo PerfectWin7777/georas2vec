@@ -319,3 +319,110 @@ def focal_tversky_loss(prob, target, valid_mask=None, alpha=0.35, beta=0.65, gam
     fn = ((1.0 - prob) * target).sum()
     tversky = (tp + smooth) / (tp + alpha * fp + beta * fn + smooth)
     return (1.0 - tversky).clamp(min=1e-6) ** gamma
+
+
+class UnitEmbedHead(nn.Module):
+    """Tête contrastive légère d'empreinte d'unité géologique (`v2.3`, ~13k paramètres).
+
+    Produit un descripteur par pixel L2-normalisé `E(y, x) ∈ S^{D-1}` invariant aux ombres,
+    plis, taches de vieux papier et traits topographiques afin de regrouper/propager les
+    codes géologiques lus par OCR vers les polygones non étiquetés de la même unité.
+
+    Avec `detach_trunk=True` (défaut), zéro interférence avec le tronc de segmentation/failles v2.2.
+    """
+
+    def __init__(self, dec_ch, emb_dim=16, mid_ch=32, detach_trunk=True):
+        super().__init__()
+        self.emb_dim = int(emb_dim)
+        self.detach_trunk = bool(detach_trunk)
+        gn_g = min(8, mid_ch)
+        self.net = nn.Sequential(
+            nn.Conv2d(dec_ch + 6, mid_ch, 3, padding=1, bias=False),
+            nn.GroupNorm(gn_g, mid_ch),
+            nn.SiLU(inplace=True),
+            nn.Conv2d(mid_ch, mid_ch, 3, padding=2, dilation=2, bias=False),
+            nn.GroupNorm(gn_g, mid_ch),
+            nn.SiLU(inplace=True),
+            nn.Conv2d(mid_ch, self.emb_dim, 1),
+        )
+
+    def forward(self, dec_feat, raw_lab, plate_lab=None):
+        feat = dec_feat.detach() if self.detach_trunk else dec_feat
+        pl = plate_lab if plate_lab is not None else raw_lab
+        if self.detach_trunk:
+            pl = pl.detach()
+        inp = torch.cat([feat.float(), pl.float(), raw_lab.float()], dim=1)
+        return F.normalize(self.net(inp), dim=1, eps=1e-6)
+
+
+def unit_embed_contrastive_loss(
+    unit_emb,
+    inst_gt,
+    plate_gt=None,
+    delta_v=0.12,
+    margin_diff=0.70,
+    same_rgb_thr=0.05,
+    diff_rgb_thr=0.12,
+    max_units=48,
+):
+    """Perte contrastive multi-polygones pour `UnitEmbedHead` (v2.3).
+
+    - `L_var` : attire tous les pixels d'un même polygone (y compris sous plis/ombres/topo/texte)
+      vers le centroïde L2-normalisé `μ_u` de ce polygone.
+    - `L_same` : si `plate_gt` (0..1 RGB propre) est présent, deux polygones distincts ayant la
+      même couleur de plaque propre (`||c_u - c_v||_2 < same_rgb_thr`) sont attirés ensemble.
+    - `L_diff` : les polygones de couleurs distinctes (`> diff_rgb_thr`, ou tous `u != v` si
+      `plate_gt` est absent) sont repoussés au-delà de la marge cosinus `margin_diff`.
+    """
+    B, D, H, W = unit_emb.shape
+    losses = []
+    for b in range(B):
+        inst = inst_gt[b]
+        emb = unit_emb[b].reshape(D, -1)  # D x N
+        flat_inst = inst.reshape(-1)
+        uids, counts = torch.unique(flat_inst[flat_inst > 0], return_counts=True)
+        keep = counts >= 25
+        uids, counts = uids[keep], counts[keep]
+        if len(uids) < 2:
+            continue
+        if len(uids) > max_units:
+            top = torch.topk(counts, max_units).indices
+            uids = uids[top]
+
+        means = []
+        var_terms = []
+        plate_cols = []
+        p_flat = plate_gt[b].reshape(3, -1).float() if plate_gt is not None else None
+
+        for u in uids:
+            m = flat_inst == u
+            eu = emb[:, m]  # D x Nu
+            mu = F.normalize(eu.mean(dim=1, keepdim=True), dim=0, eps=1e-6)
+            cos_in = (eu * mu).sum(dim=0)
+            var_terms.append((F.relu((1.0 - cos_in) - delta_v) ** 2).mean())
+            means.append(mu[:, 0])
+            if p_flat is not None:
+                plate_cols.append(p_flat[:, m].mean(dim=1))
+
+        M = torch.stack(means, dim=0)  # U x D
+        sim = M @ M.t()  # U x U
+        U = len(uids)
+        off_diag = ~torch.eye(U, dtype=torch.bool, device=unit_emb.device)
+        l_var = torch.stack(var_terms).mean()
+
+        if plate_cols:
+            C = torch.stack(plate_cols, dim=0)  # U x 3 (0..1)
+            cdist = torch.cdist(C, C, p=2)
+            same_m = off_diag & (cdist < same_rgb_thr)
+            diff_m = off_diag & (cdist > diff_rgb_thr)
+            l_same = ((1.0 - sim[same_m]) ** 2).mean() if same_m.any() else unit_emb.new_tensor(0.0)
+            l_diff = (F.relu(sim[diff_m] - (1.0 - margin_diff)) ** 2).mean() if diff_m.any() else unit_emb.new_tensor(0.0)
+            losses.append(l_var + 0.75 * l_same + l_diff)
+        else:
+            l_diff = (F.relu(sim[off_diag] - (1.0 - margin_diff)) ** 2).mean()
+            losses.append(l_var + l_diff)
+
+    if not losses:
+        return unit_emb.sum() * 0.0
+    return torch.stack(losses).mean()
+

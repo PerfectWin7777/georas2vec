@@ -631,6 +631,63 @@ def propagate_codes(rgb, lab, N, prop_pkl=None, legend=None):
     return Q[N.columns]
 
 
+def propagate_codes_with_embeddings(lab, N, unit_emb, cos_thr=0.88, margin=0.06):
+    """Propagation par empreinte d'unité apprise (`UnitEmbedHead` v2.3) pour les polygones encore non identifiés.
+
+    Chaque polygone est représenté par le centroïde L2-normalisé de ses pixels `unit_emb` (invariant aux plis,
+    ombres, fond topo et papier jauni). Un polygone non nommé hérite du code le plus proche ssi la similarité
+    cosinus dépasse `cos_thr` avec une marge >= `margin` sur le deuxième meilleur code.
+    """
+    if unit_emb is None or not len(N):
+        return N
+    N = N.copy()
+    D, H, W = unit_emb.shape
+    flat_lab = lab.reshape(-1)
+    flat_emb = unit_emb.reshape(D, -1)
+    ids = np.unique(flat_lab[flat_lab > 0])
+    if len(ids) < 2:
+        return N
+    order = np.argsort(flat_lab, kind="stable")
+    sl = flat_lab[order]
+    st, en = np.searchsorted(sl, ids), np.searchsorted(sl, ids, side="right")
+    cents = {}
+    for pid, a, b in zip(ids, st, en):
+        if b - a < 10:
+            continue
+        v = flat_emb[:, order[a:b]].mean(axis=1)
+        nrm = float(np.linalg.norm(v))
+        if nrm > 1e-6:
+            cents[int(pid)] = v / nrm
+
+    code_vecs = {}
+    for pid, row in N.iterrows():
+        c = str(row.get("code", "") or "")
+        if c and int(pid) in cents:
+            code_vecs.setdefault(c, []).append(cents[int(pid)])
+    if not code_vecs:
+        return N
+    codes = list(code_vecs.keys())
+    protos = np.stack([
+        (np.mean(code_vecs[c], axis=0) / max(float(np.linalg.norm(np.mean(code_vecs[c], axis=0))), 1e-6))
+        for c in codes
+    ], axis=0)
+
+    for pid, row in N.iterrows():
+        c = str(row.get("code", "") or "")
+        src = str(row.get("source_nom", "") or "")
+        if c or src == "eau ou hors carte" or int(pid) not in cents:
+            continue
+        sims = protos @ cents[int(pid)]
+        top_i = int(np.argmax(sims))
+        best = float(sims[top_i])
+        second = float(np.partition(sims, -2)[-2]) if len(sims) > 1 else -1.0
+        if best >= cos_thr and (best - second) >= margin:
+            N.at[pid, "code"] = codes[top_i]
+            N.at[pid, "source_nom"] = "même couleur qu'une unité lue sur la carte"
+            N.at[pid, "confiance"] = round(best, 2)
+    return N
+
+
 def merge_same_code(lab, N):
     """Fusionne les polygones VOISINS portant le même code (un polygone par unité continue)."""
     code = N.code.reindex(np.arange(lab.max() + 1)).fillna("").values
@@ -917,8 +974,18 @@ def analyse_blocks(rgb, model, legend, reader, naming_pkl, ranker_pkl, water_pkl
     return lab, pf, N_all
 
 
-def finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang=None):
-    """Vectorisation + table attributaire + failles + export GeoPackage."""
+DEBUG_ATTRS = os.environ.get("GEORAS2VEC_DEBUG_ATTRS", "0") == "1"
+
+
+def finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang=None, debug_attrs=None):
+    """Vectorisation + table attributaire épurée par défaut + failles + export GeoPackage.
+
+    Par défaut (`debug_attrs=False`), n'exporte que les champs géologiques essentiels
+    (`id`, `code`, `nom`/`name`, `age`, `lithologie`/`lithology`, `couleur_hex`/`legend_colour`, `geometry`).
+    Passer `debug_attrs=True` (ou `GEORAS2VEC_DEBUG_ATTRS=1`) pour inclure les champs de diagnostic
+    (`source_nom`, `confiance`, `texte_lu`, `suggestions`, `couleur_carte`, `surface_km2`).
+    """
+    use_debug = DEBUG_ATTRS if debug_attrs is None else bool(debug_attrs)
     P = vectorize_units(lab, transform, crs)
     P = P.join(N, on="pid")
     P["code"] = P.code.fillna(""); P["source_nom"] = P.source_nom.fillna("non identifiée")
@@ -934,15 +1001,20 @@ def finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang=None):
     P["couleur_carte"] = ["#%02x%02x%02x" % tuple(int(v) for v in x) for x in zip(*med)]
     P["couleur_hex"] = np.where(P.code != "", lg.couleur_hex.fillna("").values, P.couleur_carte)
     P["couleur_hex"] = np.where(P.couleur_hex == "", P.couleur_carte, P.couleur_hex)
-    P["surface_km2"] = _geom_areas_km2(P)
     P["id"] = np.arange(1, len(P) + 1)
-    P = P[["id", "code", "nom", "age", "lithologie", "source_nom", "confiance", "texte_lu", "suggestions",
-           "couleur_hex", "couleur_carte", "surface_km2", "geometry"]]
+    if use_debug:
+        P["surface_km2"] = _geom_areas_km2(P)
+        cols = ["id", "code", "nom", "age", "lithologie", "source_nom", "confiance", "texte_lu", "suggestions",
+                "couleur_hex", "couleur_carte", "surface_km2", "geometry"]
+    else:
+        cols = ["id", "code", "nom", "age", "lithologie", "couleur_hex", "geometry"]
+    P = P[cols]
     F = vectorize_faults(pf, transform, crs)
     lang = lang or LANG; O = OUT_NAMES[lang]
     if lang != "fr":
         P["nom"] = np.where(P.nom == OUT_NAMES["fr"]["unnamed"], O["unnamed"], np.where(P.nom == OUT_NAMES["fr"]["water"], O["water"], P.nom))
-        P["source_nom"] = P.source_nom.map(lambda v: O["src"].get(v, v))
+        if "source_nom" in P.columns:
+            P["source_nom"] = P.source_nom.map(lambda v: O["src"].get(v, v))
         P = P.rename(columns=O["cols"])
         F["type"] = F["type"].map(lambda v: O["fault_type"].get(v, v))
         F = F.rename(columns=O["fault_cols"])
@@ -952,7 +1024,7 @@ def finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang=None):
 
 
 def run(rgb, transform, crs, model, legend, reader, naming_pkl, out_gpkg, tta=False, log=print, ranker_pkl="legend_ranker.pkl",
-        water_pkl=os.path.join(HERE, "water_model.pkl"), prop_pkl=None, lang=None):
+        water_pkl=os.path.join(HERE, "water_model.pkl"), prop_pkl=None, lang=None, debug_attrs=None):
     t = time.time()
     lab, pf, N = analyse_blocks(rgb, model, legend, reader, naming_pkl, ranker_pkl, water_pkl, tta=tta, log=log)
     LAST.update(lab0=lab, N0=N.copy())
@@ -962,6 +1034,6 @@ def run(rgb, transform, crs, model, legend, reader, naming_pkl, out_gpkg, tta=Fa
     lab, N = absorb_slivers(rgb, lab, N, max_px=SLIVER_PX, max_dist=25.0)
     lab, N = merge_slivers(lab, N, max_px=40)
     LAST.update(lab1=lab, N1=N.copy())
-    P, F = finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang)
+    P, F = finish(rgb, lab, pf, N, transform, crs, legend, out_gpkg, lang, debug_attrs=debug_attrs)
     log(f"export : {out_gpkg} | {len(P)} unités, {len(F)} failles ({time.time() - t:.0f} s)")
     return P, F, lab, pf
