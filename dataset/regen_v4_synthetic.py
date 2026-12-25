@@ -106,27 +106,32 @@ def _gen_usgs_train_only(n_target: int, raw_dir: Path, workers: int, seed_base: 
     states = ["CA", "NV", "CO", "AZ", "UT", "ID"]
     per_st = max(1, (n_target + len(states) - 1) // len(states))
     recs = []
+    failed_states = []
     for si, st in enumerate(states):
         need = min(per_st, n_target - len(recs))
         if need <= 0:
             break
-        src = BM.load_usgs_sgmc_source(st, str(raw_dir))
-        bs = G.BlockSplit(src, 150_000.0, B3.CANONICAL_SEED)
-        batch = BM._gen_synth_batch(
-            src,
-            bs,
-            "train",
-            n_tiles=need,
-            seed_offset=seed_base + si * 10000,
-            source_label=f"USGS-{st}",
-            workers=workers,
-        )
-        recs.extend(batch)
+        try:
+            src = BM.load_usgs_sgmc_source(st, str(raw_dir))
+            bs = G.BlockSplit(src, 150_000.0, B3.CANONICAL_SEED)
+            batch = BM._gen_synth_batch(
+                src,
+                bs,
+                "train",
+                n_tiles=need,
+                seed_offset=seed_base + si * 10000,
+                source_label=f"USGS-{st}",
+                workers=workers,
+            )
+            recs.extend(batch)
+        except Exception as e:
+            failed_states.append((st, str(e)))
+            print(f"  [USGS WARN] state {st} failed: {e}", flush=True)
     dt = time.time() - t0
-    return recs[:n_target], dt
+    return recs[:n_target], dt, failed_states
 
 
-def _gen_brgm_synth_train_only(n_target: int, raw_dir: Path, workers: int, seed_base: int = 90000):
+def _gen_brgm_synth_train_only(n_target: int, raw_dir: Path, workers: int, seed_base: int = 90000, cleanup: bool = True):
     """Génère `n_target` tuiles BRGM-50k-synth STRICTEMENT sur les 8 départements train (jamais 014/050)."""
     t0 = time.time()
     deps = list(BM.BRGM_SPLITS["train"])
@@ -153,17 +158,19 @@ def _gen_brgm_synth_train_only(n_target: int, raw_dir: Path, workers: int, seed_
             failed_deps.append((dep, str(e)))
             print(f"  [BRGM-synth WARN] dep {dep} failed: {e}", flush=True)
         finally:
-            shutil.rmtree(Path(raw_dir) / f"GEO050K_HARM_{dep}", ignore_errors=True)
-            (Path(raw_dir) / f"GEO050K_HARM_{dep}.zip").unlink(missing_ok=True)
+            if cleanup:
+                shutil.rmtree(Path(raw_dir) / f"GEO050K_HARM_{dep}", ignore_errors=True)
+                (Path(raw_dir) / f"GEO050K_HARM_{dep}.zip").unlink(missing_ok=True)
     dt = time.time() - t0
     return recs[:n_target], dt, failed_deps
 
 
 def run_pilot200(args):
     out = Path(args.out_dir)
-    raw = out / "_raw"
+    raw = Path(args.raw_dir) if args.raw_dir else (out / "_raw")
     out.mkdir(parents=True, exist_ok=True)
     raw.mkdir(parents=True, exist_ok=True)
+    cleanup_brgm = not bool(args.raw_dir)
 
     ncpu = os.cpu_count() or 4
     workers = args.workers or ncpu
@@ -173,10 +180,11 @@ def run_pilot200(args):
     r_macro, dt_macro = _gen_macrostrat_train_only(80, workers=workers)
     print(f"  [Macrostrat] {len(r_macro)} tuiles en {dt_macro:.1f}s ({dt_macro/max(1,len(r_macro)):.2f} s/tuile mur, {dt_macro*workers/max(1,len(r_macro)):.2f} s/tuile/cœur)", flush=True)
 
-    r_usgs, dt_usgs = _gen_usgs_train_only(60, raw_dir=raw, workers=workers)
+    r_usgs, dt_usgs, failed_usgs = _gen_usgs_train_only(60, raw_dir=raw, workers=workers)
     print(f"  [USGS-SGMC]  {len(r_usgs)} tuiles en {dt_usgs:.1f}s ({dt_usgs/max(1,len(r_usgs)):.2f} s/tuile mur, {dt_usgs*workers/max(1,len(r_usgs)):.2f} s/tuile/cœur)", flush=True)
 
-    r_brgm, dt_brgm, failed_brgm = _gen_brgm_synth_train_only(60, raw_dir=raw, workers=workers)
+    brgm_target = 60 if len(r_usgs) >= 30 else (120 - len(r_usgs))
+    r_brgm, dt_brgm, failed_brgm = _gen_brgm_synth_train_only(brgm_target, raw_dir=raw, workers=workers, cleanup=cleanup_brgm)
     print(f"  [BRGM-synth] {len(r_brgm)} tuiles en {dt_brgm:.1f}s ({dt_brgm/max(1,len(r_brgm)):.2f} s/tuile mur, {dt_brgm*workers/max(1,len(r_brgm)):.2f} s/tuile/cœur)", flush=True)
 
     all_recs = r_macro + r_usgs + r_brgm
@@ -208,7 +216,7 @@ def run_pilot200(args):
         "est_hours_33839_tiles_same_machine": round((dt_total / max(1, n_total)) * 33839 / 3600.0, 2),
         "pillars": {
             "macrostrat": {"n": len(r_macro), "wall_s": round(dt_macro, 2), "s_per_tile_wall": round(dt_macro / max(1, len(r_macro)), 3)},
-            "usgs_sgmc": {"n": len(r_usgs), "wall_s": round(dt_usgs, 2), "s_per_tile_wall": round(dt_usgs / max(1, len(r_usgs)), 3)},
+            "usgs_sgmc": {"n": len(r_usgs), "wall_s": round(dt_usgs, 2), "s_per_tile_wall": round(dt_usgs / max(1, len(r_usgs)), 3), "failed_states": failed_usgs},
             "brgm_synth": {"n": len(r_brgm), "wall_s": round(dt_brgm, 2), "s_per_tile_wall": round(dt_brgm / max(1, len(r_brgm)), 3), "failed_deps": failed_brgm},
         },
         "schema_check": {
@@ -408,6 +416,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", default="pilot200", choices=["pilot200", "repair-reals"])
     ap.add_argument("--out-dir", default="/tmp/regen_v4")
+    ap.add_argument("--raw-dir", default="")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--push-hf", default="PerfectWin/georas2vec-v4")
     ap.add_argument("--hf-branch", default="regen")
