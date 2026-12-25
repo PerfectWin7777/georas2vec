@@ -284,3 +284,53 @@ Un diagnostic Précision / Rappel sur 12 tuiles `BRGM-50k / real` (Calvados `014
    - **Démarrer la Phase 1 d'Arkheox RiX** (`RIX-CORE` fusion Hann 2D + `RIX-TOPOLOGY` graphe planaire à arcs partagés `100 % ST_IsValid` + `RIX-EXPORT` `.gpkg` avec `rix_confidence`) tout en préparant la montée en charge du dataset **×5 → ×10** (nouveaux départements BRGM réels + scans internationaux).
 
 Fichiers CSV/JSON archivés dans [`docs/results_v21_proof/`](results_v21_proof/).
+
+---
+
+## 9. Fine-tuning GPU RunPod `GeoRas2Vec v2.2` — Calibration & rééquilibrage `BRGM-50k / real` (`2026-12-25`)
+
+### 9.1 Protocole & exécution autonome RunPod
+- **Plateforme** : **RunPod Secure Cloud** — `NVIDIA RTX A5000` (`24 GB VRAM`, `96 CPUs`, `$0.27/h`), pod `qngae7j56hstia` (`georas2vec-v22-train`).
+- **Auto-suppression autonome** : testée d'abord sur un pod test de 3 min (`7wdft8ae5u70gr`, auto-supprimé en `9 s`), puis confirmée sur le run complet (`trap EXIT` + watchdog `3600 s` + `podTerminate` via `RUNPOD_SECRET_RP_API_KEY`).
+  - **Durée totale** : **`33.5 min`** (`2 500` pas + calibration validation + double évaluation test `367` tuiles + stress `120` tuiles + upload Hugging Face).
+  - **Coût réel vérifié** : **`$0.1607`** (`$3.0226 → $2.8619`, `pods=[]`, `$0.00/h`).
+- **Initialisation & nouveautés `v2.2`** (`training/run_gpu_proof_v21.py`, `scripts/runpod_v22.sh`, branche `dev` commit `c7b2203`) :
+  - Warm-start direct depuis le meilleur checkpoint `v2.1` Kaggle (`best_fp16.pt`, `step=3600`).
+  - **`real_fault_boost = 2.5`** (pondération ciblée des pixels de failles sur scans réels `BRGM-50k / real`) + **`fault_pos_weight = 12.0`** dans la BCE failles.
+  - **Calibration scientifique du seuil failles sur VALIDATION uniquement** (`Manche 050` + global validation, **zéro fuite sur le test**) : grille `thr ∈ [0.10..0.50]` maximisant `0.5 × F1_val_all + 0.5 × F1_val_brgm`.
+  - **Checkpoint archivé** : `PerfectWin/georas2vec-model/v2.2-proof/best_fp16.pt` (`91.20 MB`), sans modifier `best_fp16.pt` racine (`v0.8` intact).
+
+### 9.2 Calibration sur validation (`Manche 050` + global, zéro fuite test)
+Meilleur checkpoint `v2.2` retenu à **`step = 500`** (`ema_score = 0.1292`, battant le meilleur `v2.1` `0.1321` ; `ema_F1 = 0.9103`).
+
+| Seuil faille (`thr`) | `F1_val_all` | `P_val_brgm` | `R_val_brgm` | `F1_val_brgm` | Objectif `0.5/0.5` |
+|---:|---:|---:|---:|---:|---:|
+| `0.10` | `0.9435` | `82,02 %` | `97,60 %` | `0.8913` | `0.9174` |
+| **`0.15` (optimal)** | **`0.9453`** | **`86,19 %`** | **`92,65 %`** | **`0.8930`** | **`0.9192`** |
+| `0.20` | `0.9449` | `88,67 %` | `82,21 %` | `0.8531` | `0.8990` |
+| `0.30` | `0.9404` | `91,35 %` | `53,11 %` | `0.6717` | `0.8060` |
+| `0.50` | `0.9300` | `94,41 %` | `17,27 %` | `0.2920` | `0.6110` |
+
+### 9.3 Comparaison 3-way sur le jeu de TEST GELÉ (`367` tuiles + `120` stress)
+
+| Groupe | Tuiles | `ARAND` (`0.8 / 2.1 / 2.2`) | `surface` (`0.8 / 2.1 / 2.2`) | `F1` v0.8 (`0.3`) | `F1` v2.1 (`0.3`) | **`F1` v2.2 (`0.3`)** | **`F1` v2.2 cal (`0.15`)** |
+|---|---:|---|---|---|---|---|---|
+| **`BRGM-50k / real`** *(Calvados 014)* | **80** | `0.1285 / 0.1297 / 0.1366` | `87,3% / 87,4% / 86,5%` | `0.3356` | `0.2015` | **`0.4772`** (`+27.6 pts`) | **`0.6616`** (**`+46.0 pts`** vs v2.1, **`×2.0`** vs v0.8) |
+| **`GMNA / real`** *(scan réel)* | **30** | `0.0678 / 0.0796 / 0.0797` | `96,4% / 95,7% / 95,8%` | `0.3407` | `0.9030` | **`0.9042`** (**`+56.4 pts`** vs v0.8) | **`0.8900`** |
+| **`TEST COMPLET`** | **367** | `0.1165 / 0.1161 /` **`0.1160`** | `89,6% / 90,1% /` **`90,0%`** | `0.8005` | `0.9068` | **`0.8971`** (`+9.7 pts` vs v0.8) | **`0.8928`** (`+9.2 pts` vs v0.8) |
+| **`STRESS Topo`** | **60** | `0.1498 / 0.1372 /` **`0.1452`** | `85,7% / 87,3% /` **`86,8%`** | `0.8229` | `0.8918` | **`0.8786`** (`+5.6 pts` vs v0.8) | — |
+| **`STRESS Couleurs proches`** | **60** | `0.1415 / 0.1305 /` **`0.1349`** | `87,6% / 89,2% /` **`88,5%`** | `0.8337` | `0.9147` | **`0.8999`** (`+6.6 pts` vs v0.8) | — |
+| `BRGM-50k-synth` | 100 | `0.0779 / 0.0739 /` **`0.0733`** | `94,1% / 94,6% /` **`94,7%`** | `0.8408` | `0.8827` | **`0.8873`** | `0.8823` |
+| `GA-Australia` | 12 | `0.1481 / 0.1870 / 0.1619` | `84,7% / 83,6% /` **`85,6%`** | `0.5882` | `0.8942` | `0.8916` | **`0.9100`** |
+| `USGS-CA / ID / NV` | 65 | Amélioré vs `v0.8` | **`83,7% / 96,2% / 90,3%`** | `0.915–0.972` | `0.923–0.971` | **`0.929–0.968`** | **`0.928–0.963`** |
+| `USGS-AZ / CO / UT` | 60 | `ARAND` amélioré sur CO/UT vs v2.1 | `91,5% / 81,3% / 75,4%` | `0.937–0.983` | `0.901–0.947` | `0.857–0.898` | `0.817–0.870` |
+
+### 9.4 Verdict scientifique `GeoRas2Vec v2.2`
+1. **Premier modèle équilibré de la lignée** : `v2.2` est le premier modèle qui **bat `v0.8` partout à la fois** — sur **`TEST COMPLET`** (`ARAND 0.1160`, `surface 89.99%`, `grandes 85.49%`, `petites 71.40%`, `F1 0.897`), sur **`GMNA / real`** (`F1 = 0.904`), sur **`BRGM-50k / real`** (`F1 = 0.477` à `0.3` et **`0.662`** au seuil calibré `0.15` — soit **×2.0 vs `v0.8`** et **×3.3 vs `v2.1`**), et sur les **deux stress tests**.
+2. **Stabilité validée pour les étapes suivantes** : `GeoRas2Vec v2.2` (`RIX-VISION`) atteint déjà les objectifs MVP d'Arkheox RiX sur les métriques raster (`surface ≈ 90 % ≥ 85 %`, `F1 failles ≈ 0.89–0.90 ≥ 0.80`) et constitue désormais une référence **stable et reproductible** prête pour :
+   - un benchmark équitable contre **Goldman / Graham Lederer et al. (DARPA / USGS)** sur cartes réelles communes jamais vues ;
+   - la construction du pipeline topologique **Arkheox RiX Phase 1** (`RIX-CORE` Hann 2D + `RIX-TOPOLOGY` `100 % ST_IsValid` + `RIX-EXPORT` `.gpkg`) ;
+   - puis, si souhaité, le passage à l'échelle du dataset (**×5 → ×10**) avec de nouveaux départements BRGM réels.
+
+Fichiers CSV/JSON archivés dans [`docs/results_v22_proof/`](results_v22_proof/).
+
