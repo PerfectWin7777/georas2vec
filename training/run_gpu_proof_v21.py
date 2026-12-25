@@ -183,7 +183,7 @@ def spread(rows, n):
 class V3ParquetDataset(Dataset):
     """Dataset v3 compressé en RAM : 35 % réel / 65 % synth., augmentations sur régimes `standard` uniquement."""
 
-    def __init__(self, rows, steps, batch_size, crop=448, p_real=0.35, seed=2026, start_idx=0):
+    def __init__(self, rows, steps, batch_size, crop=448, p_real=0.35, seed=2026, start_idx=0, real_fault_boost=1.0):
         self.rows = rows
         self.real_idx = [i for i, r in enumerate(rows) if r["kind"] == "real"]
         self.syn_idx = [i for i, r in enumerate(rows) if r["kind"] != "real"]
@@ -192,6 +192,7 @@ class V3ParquetDataset(Dataset):
         self.p_real = p_real
         self.seed = seed
         self.start_idx = int(start_idx)
+        self.real_fault_boost = float(real_fault_boost)
 
     def __len__(self):
         return self.total
@@ -268,12 +269,16 @@ class V3ParquetDataset(Dataset):
             plate_gt = np.zeros((3, self.crop, self.crop), dtype=np.float32)
             plate_mask = np.zeros((1, self.crop, self.crop), dtype=np.float32)
 
+        flt_w = float(rec["has_fault_gt"]) * (
+            self.real_fault_boost if (rec["source"] == "BRGM-50k" and rec["kind"] == "real") else 1.0
+        )
+
         return (
             torch.from_numpy(np.ascontiguousarray(rgb).transpose(2, 0, 1).copy()),
             torch.from_numpy(aff),
             torch.from_numpy(mask),
             torch.from_numpy(flt.astype(np.float32))[None],
-            torch.tensor(rec["has_fault_gt"], dtype=torch.float32),
+            torch.tensor(flt_w, dtype=torch.float32),
             torch.from_numpy(ink),
             torch.from_numpy(np.ascontiguousarray(plate_gt)),
             torch.from_numpy(np.ascontiguousarray(plate_mask)),
@@ -440,6 +445,57 @@ def gentle_init_new_gates(model):
             model.fault_head.gamma.fill_(0.25)
 
 
+@torch.no_grad()
+def calibrate_fault_threshold(model, val_rows, device, thresholds=(0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50)):
+    """Calibre le seuil failles uniquement sur validation (Manche 050 + global val_rows) — zéro fuite sur test."""
+    from scipy import ndimage as ndi
+
+    model.eval()
+    K = len(M.OFFSETS)
+    all_stats = {t: [0, 0, 0] for t in thresholds}
+    brgm_stats = {t: [0, 0, 0] for t in thresholds}
+    for r in val_rows:
+        if r.get("has_fault_gt", 1.0) <= 0.0:
+            continue
+        rgb, _, flt, _, _ = decode_v3_row(r)
+        x = torch.from_numpy(np.ascontiguousarray(rgb).transpose(2, 0, 1).copy())[None].to(device)
+        with torch.autocast(device.type if isinstance(device, torch.device) else device, enabled=str(device).startswith("cuda")):
+            logits = model(x)
+        pf = torch.sigmoid(logits.float())[0, K].cpu().numpy()
+        gt = flt > 0
+        gt_d = ndi.binary_dilation(gt, iterations=3)
+        is_brgm = (r["source"] == "BRGM-50k" and r["kind"] == "real")
+        for t in thresholds:
+            pr = pf > t
+            pr_d = ndi.binary_dilation(pr, iterations=3)
+            tp = int((pr & gt_d).sum())
+            fp = int((pr & ~gt_d).sum())
+            fn = int((gt & ~pr_d).sum())
+            all_stats[t][0] += tp
+            all_stats[t][1] += fp
+            all_stats[t][2] += fn
+            if is_brgm:
+                brgm_stats[t][0] += tp
+                brgm_stats[t][1] += fp
+                brgm_stats[t][2] += fn
+
+    curve = []
+    best_thr, best_obj = 0.30, -1.0
+    for t in thresholds:
+        tp_a, fp_a, fn_a = all_stats[t]
+        tp_b, fp_b, fn_b = brgm_stats[t]
+        f1_a = 2 * tp_a / max(2 * tp_a + fp_a + fn_a, 1)
+        p_b = tp_b / max(tp_b + fp_b, 1)
+        r_b = tp_b / max(tp_b + fn_b, 1)
+        f1_b = 2 * tp_b / max(2 * tp_b + fp_b + fn_b, 1)
+        obj = 0.5 * f1_a + 0.5 * f1_b
+        curve.append(dict(thr=t, F1_val_all=round(f1_a, 4), P_val_brgm=round(p_b, 4), R_val_brgm=round(r_b, 4), F1_val_brgm=round(f1_b, 4), obj=round(obj, 4)))
+        if obj > best_obj:
+            best_obj = obj
+            best_thr = t
+    return float(best_thr), curve
+
+
 def upload_proof_to_hf(out_dir, repo_id, subdir):
     token = os.environ.get("HF_TOKEN")
     if not token:
@@ -448,7 +504,15 @@ def upload_proof_to_hf(out_dir, repo_id, subdir):
     from huggingface_hub import HfApi
 
     api = HfApi(token=token)
-    keep = ["best_fp16.pt", "history.csv", "v08_test_metrics.csv", "v21_test_metrics.csv", "comparison_v08_vs_v21.csv", "metrics.json"]
+    keep = [
+        "best_fp16.pt",
+        "history.csv",
+        "v08_test_metrics.csv",
+        "v21_test_metrics.csv",
+        "v22_calibrated_test_metrics.csv",
+        "comparison_v08_vs_v21.csv",
+        "metrics.json",
+    ]
     for fn in keep:
         fp = Path(out_dir) / fn
         if fp.exists():
@@ -466,6 +530,8 @@ def main():
     ap.add_argument("--data-dir", required=True)
     ap.add_argument("--out-dir", default="/workspace/proof_out")
     ap.add_argument("--v08-ckpt", default="")
+    ap.add_argument("--v08-csv", default="", help="Chemin vers v08_test_metrics.csv déjà calculé (évite de relancer Phase 0).")
+    ap.add_argument("--init-v21-ckpt", default="", help="Checkpoint v2.1 best_fp16.pt pour fine-tuning v2.2 direct (saute Phase 0 & A).")
     ap.add_argument("--from-imagenet", action="store_true", help="Initialise v2.1 depuis ImageNet (sans télécharger v0.8 ni exécuter la Phase 0).")
     ap.add_argument("--sep-steps", type=int, default=800)
     ap.add_argument("--steps", type=int, default=4500)
@@ -478,6 +544,8 @@ def main():
     ap.add_argument("--grad-accum", type=int, default=1)
     ap.add_argument("--crop", type=int, default=448)
     ap.add_argument("--lr", type=float, default=2.5e-4)
+    ap.add_argument("--real-fault-boost", type=float, default=1.0, help="Multiplicateur de perte failles sur scans réels BRGM-50k (ex. 2.5 pour v2.2).")
+    ap.add_argument("--fault-pos-weight", type=float, default=10.0, help="Poids pos_weight BCE sur les pixels de faille (ex. 12.0 pour v2.2).")
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--push-hf", default="PerfectWin/georas2vec-model")
     ap.add_argument("--hf-subdir", default="v2.1-proof")
@@ -549,10 +617,21 @@ def main():
     have_resume_last = args.resume and last_ckpt_path.exists()
     have_resume_sep = args.resume and sep_ckpt_path.exists()
 
-    # ------------------------------------------------------------ Phase 0 : Baseline v0.8 (ou init ImageNet)
+    # ------------------------------------------------------------ Phase 0 : Baseline v0.8 (ou init v2.1 / ImageNet)
     df08 = None
     v08_sd = None
-    if args.from_imagenet:
+    v21_init_sd = None
+    if args.v08_csv and Path(args.v08_csv).exists():
+        df08 = pd.read_csv(args.v08_csv)
+        df08.to_csv(v08_csv_path, index=False)
+        print(f"\n=== PHASE 0 : Baseline v0.8 chargée depuis {args.v08_csv} ===", flush=True)
+
+    if args.init_v21_ckpt:
+        ck21 = torch.load(args.init_v21_ckpt, map_location="cpu", weights_only=True)
+        v21_init_sd = {k: v.float() for k, v in ck21["state_dict"].items()}
+        cfg21 = dict(ck21["cfg"])
+        print(f"\n=== PHASE 0 : Fine-tuning v2.2 depuis {args.init_v21_ckpt} (step={ck21.get('step')}) ===", flush=True)
+    elif args.from_imagenet:
         if args.smoke_test:
             cfg21 = {**M2.DEFAULT_CFG_V2, "encoder": "resnet18", "sep_encoder": "resnet18"}
         else:
@@ -578,14 +657,15 @@ def main():
         m08 = M2.GeoRas2VecV2(cfg08, pretrained=False).to(dev).eval()
         v08_sd = m08.state_dict()
         cfg21 = {**M2.DEFAULT_CFG_V2, "encoder": "resnet18", "sep_encoder": "resnet18"}
-        if args.resume and v08_csv_path.exists():
-            df08 = pd.read_csv(v08_csv_path)
-            print("\n=== PHASE 0 : v08_test_metrics.csv rechargé (--resume) ===", flush=True)
-        else:
-            print("\n=== PHASE 0 : Baseline v0.8 sur test gelé ===", flush=True)
-            df08 = full_test_suite(m08, test_rows, device=dev, n_stress=n_stress)
-            df08.to_csv(v08_csv_path, index=False)
-            print(df08.to_string(index=False), flush=True)
+        if df08 is None:
+            if args.resume and v08_csv_path.exists():
+                df08 = pd.read_csv(v08_csv_path)
+                print("\n=== PHASE 0 : v08_test_metrics.csv rechargé (--resume) ===", flush=True)
+            else:
+                print("\n=== PHASE 0 : Baseline v0.8 sur test gelé ===", flush=True)
+                df08 = full_test_suite(m08, test_rows, device=dev, n_stress=n_stress)
+                df08.to_csv(v08_csv_path, index=False)
+                print(df08.to_string(index=False), flush=True)
         del m08
     else:
         ckpt_path = args.v08_ckpt
@@ -601,26 +681,30 @@ def main():
         ck08 = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         v08_sd = {k: v.float() for k, v in ck08["state_dict"].items()}
         cfg21 = {**M2.DEFAULT_CFG_V2, "offsets": list(ck08["cfg"]["offsets"]), "encoder": ck08["cfg"].get("encoder", "efficientnet-b4")}
-        if args.resume and v08_csv_path.exists():
-            df08 = pd.read_csv(v08_csv_path)
-            print("\n=== PHASE 0 : v08_test_metrics.csv rechargé (--resume) ===", flush=True)
-        else:
-            m08 = P.load_model(ckpt_path, device=str(dev))
-            print("\n=== PHASE 0 : Baseline v0.8 sur test gelé ===", flush=True)
-            df08 = full_test_suite(m08, test_rows, device=dev, n_stress=n_stress)
-            df08.to_csv(v08_csv_path, index=False)
-            print(df08.to_string(index=False), flush=True)
-            del m08
+        if df08 is None:
+            if args.resume and v08_csv_path.exists():
+                df08 = pd.read_csv(v08_csv_path)
+                print("\n=== PHASE 0 : v08_test_metrics.csv rechargé (--resume) ===", flush=True)
+            else:
+                m08 = P.load_model(ckpt_path, device=str(dev))
+                print("\n=== PHASE 0 : Baseline v0.8 sur test gelé ===", flush=True)
+                df08 = full_test_suite(m08, test_rows, device=dev, n_stress=n_stress)
+                df08.to_csv(v08_csv_path, index=False)
+                print(df08.to_string(index=False), flush=True)
+                del m08
         if dev.type == "cuda":
             torch.cuda.empty_cache()
 
     # ------------------------------------------------------------ Phase A : Warm-start/ImageNet + séparateur multi-label
-    need_pretrained = bool(args.from_imagenet and not args.smoke_test and not have_resume_last and not have_resume_sep)
+    need_pretrained = bool(args.from_imagenet and not args.init_v21_ckpt and not args.smoke_test and not have_resume_last and not have_resume_sep)
     model = M2.GeoRas2VecV2(cfg21, pretrained=False).to(dev)
     if need_pretrained:
         load_imagenet_encoders_direct(model)
     if have_resume_last:
         print(f"\n=== PHASE A : Ignorée (--resume depuis {last_ckpt_path.name}) ===", flush=True)
+    elif v21_init_sd is not None:
+        model.load_state_dict(v21_init_sd, strict=True)
+        print(f"\n=== PHASE A : Ignorée (fine-tuning direct depuis v2.1 {args.init_v21_ckpt}) ===", flush=True)
     elif have_resume_sep:
         sep_ck = torch.load(sep_ckpt_path, map_location="cpu", weights_only=False)
         model.load_state_dict(sep_ck["state_dict"])
@@ -697,8 +781,9 @@ def main():
         p.requires_grad_(False)
     EMA_DECAY = 0.999
 
-    loss_fn = M2.GeoRas2VecLossV2(fault_pos_weight=10.0, w_fault=0.55, w_boundary=0.0, w_sep=0.15, w_cldice=0.35)
-    opt = make_optimizer_v21(model, lr=args.lr, head_lr_scale=3.0 if not args.from_imagenet else 1.5, sep_lr_scale=0.1)
+    loss_fn = M2.GeoRas2VecLossV2(fault_pos_weight=args.fault_pos_weight, w_fault=0.55, w_boundary=0.0, w_sep=0.15, w_cldice=0.35)
+    head_scale = 1.5 if (args.from_imagenet or args.init_v21_ckpt) else 3.0
+    opt = make_optimizer_v21(model, lr=args.lr, head_lr_scale=head_scale, sep_lr_scale=0.1)
     max_lrs = [g["lr"] for g in opt.param_groups]
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=max_lrs, total_steps=args.steps, pct_start=0.08)
 
@@ -727,6 +812,7 @@ def main():
             crop=args.crop,
             seed=args.seed + 100,
             start_idx=start_step * args.batch * grad_accum,
+            real_fault_boost=args.real_fault_boost,
         )
         tr_dl = DataLoader(tr_ds, batch_size=args.batch, shuffle=False, num_workers=n_workers, pin_memory=use_amp, drop_last=True)
         tr_it = iter(tr_dl)
@@ -860,7 +946,13 @@ def main():
     if dev.type == "cuda":
         torch.cuda.empty_cache()
 
-    # ------------------------------------------------------------ Phase C : Évaluation finale v2.1
+    # ------------------------------------------------------------ Phase C : Calibration seuil sur validation + Évaluation finale
+    print("\n=== PHASE C : Calibration du seuil failles sur VALIDATION (Manche 050 + global, zéro fuite test) ===", flush=True)
+    m21 = P.load_model(str(out_dir / "best_fp16.pt"), device=str(dev))
+    best_fthr, cal_curve = calibrate_fault_threshold(m21, val_sub, device=dev)
+    print(pd.DataFrame(cal_curve).to_string(index=False), flush=True)
+    print(f"  -> Seuil optimal sur validation : fthr = {best_fthr:.2f}", flush=True)
+
     if test_rows is None:
         del train_rows, val_rows, val_sub
         gc.collect()
@@ -868,14 +960,26 @@ def main():
         if args.smoke_test:
             test_rows = test_rows[:eval_max]
         print(f"Split test chargé pour Phase C : {len(test_rows)} tuiles | RSS={get_rss_mb():.0f} Mo", flush=True)
-    print("\n=== PHASE C : Évaluation finale GeoRas2Vec v2.1 (best_fp16.pt via pipeline.load_model) ===", flush=True)
-    m21 = P.load_model(str(out_dir / "best_fp16.pt"), device=str(dev))
+    print("\n=== PHASE C : Évaluation finale (seuil standard 0.3 / 0.5) ===", flush=True)
     df21 = full_test_suite(m21, test_rows, device=dev, n_stress=n_stress)
     df21.to_csv(out_dir / "v21_test_metrics.csv", index=False)
-    print("\n=== RÉSULTATS FINAUX v2.1 (TEST COMPLET + STRESS) ===", flush=True)
+    print("\n=== RÉSULTATS FINAUX (SEUIL STANDARD 0.3 / 0.5) ===", flush=True)
     pd.set_option("display.width", 220)
     pd.set_option("display.max_columns", 30)
     print(df21.to_string(index=False), flush=True)
+
+    cal_test_records = []
+    if abs(best_fthr - 0.30) > 1e-6:
+        print(f"\n=== ÉVALUATION TEST AU SEUIL CALIBRÉ SUR VALIDATION (fthr={best_fthr:.2f}) ===", flush=True)
+        df_cal = evaluate_v3(m21, test_rows, device=dev, xform=None, min_size=20, fthr=best_fthr)
+        cal_rows = []
+        for (src, kind), g in df_cal.groupby(["source", "kind"]):
+            cal_rows.append({"groupe": f"{src} / {kind}", **_summarize_records(g)})
+        cal_rows.append({"groupe": "TEST COMPLET", **_summarize_records(df_cal)})
+        df_cal_tbl = pd.DataFrame(cal_rows).round(4)
+        df_cal_tbl.to_csv(out_dir / "v22_calibrated_test_metrics.csv", index=False)
+        print(df_cal_tbl.to_string(index=False), flush=True)
+        cal_test_records = df_cal_tbl.to_dict("records")
 
     if df08 is not None:
         cmp_df = build_comparison_table(df08, df21)
@@ -913,8 +1017,13 @@ def main():
         print(cmp_df.to_string(index=False), flush=True)
 
     meta = dict(
-        version="2.1-cpu-imagenet" if args.from_imagenet else "2.1-proof",
+        version="2.2-proof" if args.init_v21_ckpt else ("2.1-cpu-imagenet" if args.from_imagenet else "2.1-proof"),
         from_imagenet=bool(args.from_imagenet),
+        init_v21_ckpt=args.init_v21_ckpt,
+        real_fault_boost=args.real_fault_boost,
+        fault_pos_weight=args.fault_pos_weight,
+        calibrated_fthr_val=best_fthr,
+        val_calibration_curve=cal_curve,
         seed=args.seed,
         sep_steps=args.sep_steps,
         steps=args.steps,
@@ -930,13 +1039,14 @@ def main():
         peak_rss_mb=round(get_rss_mb(), 1),
         cfg=cfg21,
         comparison=cmp_df.to_dict("records"),
+        calibrated_test=cal_test_records,
     )
     (out_dir / "metrics.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # ------------------------------------------------------------ Phase D : Upload HF
     if not args.smoke_test and args.push_hf:
         upload_proof_to_hf(out_dir, args.push_hf, args.hf_subdir)
-    print(f"\n=== FIN DU TEST DE PREUVE v2.1 en {(prior_elapsed + (time.time() - t_start)) / 60.0:.1f} min ===", flush=True)
+    print(f"\n=== FIN DU TEST DE PREUVE en {(prior_elapsed + (time.time() - t_start)) / 60.0:.1f} min ===", flush=True)
 
 
 if __name__ == "__main__":
