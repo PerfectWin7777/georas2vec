@@ -80,9 +80,13 @@ pip install -q --no-cache-dir \
 cd "$REPO_DIR"
 
 echo "=== [2/4] Téléchargement du banc de test gelé v3_mini (367 tuiles) ==="
-if [ -n "${KAGGLE_KEY:-}" ]; then
-  kaggle datasets download -d tonywinter/georas2vec-v3-mini -p "$DATA_V3" --unzip
-  ls -lh "$DATA_V3"
+if [[ "${KAGGLE_KEY:-}" == KGAT_* ]]; then
+  export KAGGLE_API_TOKEN="$KAGGLE_KEY"
+  unset KAGGLE_KEY
+fi
+if [ -n "${KAGGLE_API_TOKEN:-}" ] || [ -n "${KAGGLE_KEY:-}" ]; then
+  kaggle datasets download -d tonywinter/georas2vec-v3-mini -p "$DATA_V3" --unzip || echo "[WARN] Kaggle download skipped, using v4 test shards"
+  ls -lh "$DATA_V3" || true
 fi
 
 echo "=== [3/4] Entraînement & Évaluation GeoRas2Vec v2.3 (6000 pas, warm-start v2.2 -> Dataset v4) ==="
