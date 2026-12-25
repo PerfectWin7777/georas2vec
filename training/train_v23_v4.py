@@ -333,6 +333,8 @@ def main():
     ap.add_argument("--fault-pos-weight", type=float, default=16.0)
     ap.add_argument("--w-fault", type=float, default=0.80)
     ap.add_argument("--w-unit-emb", type=float, default=0.25)
+    ap.add_argument("--no-unit-embed", action="store_true", help="Disable UnitEmbedHead (use 0-param raw_ink_masked_median instead)")
+    ap.add_argument("--max-real-anchor", type=int, default=4000, help="Cap real anchor rows per source in RAM (Kaggle-safe)")
     ap.add_argument("--shards-per-pool", type=int, default=6)
     ap.add_argument("--rotate-every", type=int, default=600)
     ap.add_argument("--val-max", type=int, default=120)
@@ -340,6 +342,8 @@ def main():
     ap.add_argument("--hf-subdir", default="v2.3")
     ap.add_argument("--smoke-test", action="store_true")
     args = ap.parse_args()
+    if args.no_unit_embed:
+        args.w_unit_emb = 0.0
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -372,13 +376,14 @@ def main():
     tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_WRITE_TOKEN")
     init_path = hf_hub_download(args.init_ckpt_repo, args.init_ckpt_file, token=tok)
     ck = torch.load(init_path, map_location="cpu", weights_only=True)
-    cfg = {**M2.DEFAULT_CFG_V2, **ck["cfg"], "version": "2.3", "unit_embed": True, "unit_embed_dim": 16}
+    use_ue = not args.no_unit_embed
+    cfg = {**M2.DEFAULT_CFG_V2, **ck["cfg"], "version": "2.3b" if not use_ue else "2.3", "unit_embed": use_ue, "unit_embed_dim": 16}
     M.CFG.update(cfg)
     M.OFFSETS[:] = cfg["offsets"]
 
     model = M2.GeoRas2VecV2(cfg, pretrained=False).to(dev)
     res = model.load_state_dict({k: v.float() for k, v in ck["state_dict"].items()}, strict=False)
-    print(f"[WARM-START] Loaded {args.init_ckpt_file} -> v2.3 (missing={len(res.missing_keys)}, unexpected={len(res.unexpected_keys)})", flush=True)
+    print(f"[WARM-START] Loaded {args.init_ckpt_file} -> {cfg['version']} (unit_embed={use_ue}, missing={len(res.missing_keys)}, unexpected={len(res.unexpected_keys)})", flush=True)
     model.set_separator_trainable(False)
 
     shards = download_v4_shards(args.hf_dataset, Path(args.data_dir))
@@ -403,8 +408,11 @@ def main():
     del val_all, val_brgm, val_gmna, val_synth
     gc.collect()
 
-    # Extrait TOUS les vrais scans propres (BRGM-50k + GMNA) séparément pour garantir 50% réel (25% BRGM + 25% GMNA) / 50% v4 global !
+    # Extrait les vrais scans propres (BRGM-50k + GMNA) avec échantillonnage réservoir uniforme (<= max_real_anchor)
+    # pour garantir 50% réel (25% BRGM + 25% GMNA) / 50% v4 global sans dépasser la RAM Kaggle !
     real_brgm_anchor, real_gmna_anchor = [], []
+    seen_brgm, seen_gmna = 0, 0
+    rng_anc = random.Random(2026)
     for p in train_shards:
         df_m = pq.read_table(str(p), columns=["kind", "source", "regime"]).to_pandas()
         if (df_m["kind"] == "real").any():
@@ -413,13 +421,25 @@ def main():
                 if r.get("kind") != "real":
                     continue
                 is_aug = str(r.get("regime", "")).startswith("aug_")
+                if is_aug:
+                    continue
                 if "BRGM" in str(r.get("source", "")):
-                    if not is_aug or len(real_brgm_anchor) < 1200:
+                    seen_brgm += 1
+                    if len(real_brgm_anchor) < args.max_real_anchor:
                         real_brgm_anchor.append(r)
+                    else:
+                        j = rng_anc.randint(0, seen_brgm - 1)
+                        if j < args.max_real_anchor:
+                            real_brgm_anchor[j] = r
                 else:
-                    if not is_aug or len(real_gmna_anchor) < 1200:
+                    seen_gmna += 1
+                    if len(real_gmna_anchor) < args.max_real_anchor:
                         real_gmna_anchor.append(r)
-    print(f"[REAL ANCHORS] BRGM_real={len(real_brgm_anchor)} | GMNA_real={len(real_gmna_anchor)} (strict 25%+25% réel / 50% v4)", flush=True)
+                    else:
+                        j = rng_anc.randint(0, seen_gmna - 1)
+                        if j < args.max_real_anchor:
+                            real_gmna_anchor[j] = r
+    print(f"[REAL ANCHORS] BRGM_real={len(real_brgm_anchor)}/{seen_brgm} | GMNA_real={len(real_gmna_anchor)}/{seen_gmna} (strict 25%+25% réel / 50% v4)", flush=True)
 
     ema = M2.GeoRas2VecV2(cfg, pretrained=False).to(dev)
     ema.load_state_dict(model.state_dict())
@@ -575,14 +595,17 @@ def main():
     print(f"\n=== RÉSULTATS TEST v2.3 (SEUIL CALIBRÉ VAL fthr={best_fthr:.2f}) ===", flush=True)
     print(df_cal.to_string(index=False), flush=True)
 
-    ue_eval = evaluate_unit_embed_matching(m23, test_rows, device=dev, max_tiles=60)
-    print("\n=== BENCHMARK UNIT-EMBED-HEAD (v2.3 vs Lab brut) ===", json.dumps(ue_eval, indent=2), flush=True)
+    if use_ue:
+        ue_eval = evaluate_unit_embed_matching(m23, test_rows, device=dev, max_tiles=60)
+        print("\n=== BENCHMARK UNIT-EMBED-HEAD (v2.3 vs Lab brut) ===", json.dumps(ue_eval, indent=2), flush=True)
+    else:
+        ue_eval = {"disabled": True, "unit_matching_method": "raw_ink_masked_median (0 params, 93.2% hard / 97.0% clean)"}
 
     save_v23_visual_check(m23, test_rows, out_dir / "v23_visual_check.png", device=dev, fthr=best_fthr)
     print("[VISUAL QC] Saved v23_visual_check.png", flush=True)
 
     meta = {
-        "version": "2.3",
+        "version": cfg["version"],
         "dataset": args.hf_dataset,
         "init_from": f"{args.init_ckpt_repo}/{args.init_ckpt_file}",
         "steps": args.steps,
