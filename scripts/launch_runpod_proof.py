@@ -47,7 +47,7 @@ mutation($input: PodFindAndDeployOnDemandInput!) {
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["selftest", "v22", "darpa"], default="selftest")
+    ap.add_argument("--mode", choices=["selftest", "v22", "darpa", "build_v4"], default="selftest")
     ap.add_argument("--branch", default="dev")
     ap.add_argument("--max-sec", type=int, default=3600)
     args = ap.parse_args()
@@ -60,15 +60,17 @@ def main():
         "selftest": "scripts/runpod_selftest.sh",
         "v22": "scripts/runpod_v22.sh",
         "darpa": "scripts/runpod_darpa_bench.sh",
+        "build_v4": "scripts/runpod_build_v4.sh",
     }
     name_map = {
         "selftest": "georas2vec-selftest-3m",
         "v22": "georas2vec-v22-train",
         "darpa": "georas2vec-darpa-bench",
+        "build_v4": "georas2vec-build-v4",
     }
     script_rel = script_map[args.mode]
     pod_name = name_map[args.mode]
-    candidates = GPU_CANDIDATES_CHEAP if args.mode == "selftest" else GPU_CANDIDATES_FAST
+    candidates = GPU_CANDIDATES_CHEAP if args.mode in ("selftest", "build_v4") else GPU_CANDIDATES_FAST
 
     docker_args = (
         f'bash -c "apt-get update -qq && apt-get install -y -qq git ca-certificates '
@@ -87,13 +89,16 @@ def main():
 
     errors = []
     for gpu_id, cloud_type, est_price in candidates:
+        disk_gb = 80 if args.mode == "build_v4" else (30 if args.mode == "selftest" else 45)
+        min_cpu = 8 if args.mode == "build_v4" else 4
+        min_mem = 24 if args.mode == "build_v4" else 16
         inp = {
             "cloudType": cloud_type,
             "gpuCount": 1,
             "volumeInGb": 0,
-            "containerDiskInGb": 30 if args.mode == "selftest" else 45,
-            "minVcpuCount": 4,
-            "minMemoryInGb": 16,
+            "containerDiskInGb": disk_gb,
+            "minVcpuCount": min_cpu,
+            "minMemoryInGb": min_mem,
             "gpuTypeId": gpu_id,
             "name": pod_name,
             "imageName": IMAGE_NAME,

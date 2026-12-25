@@ -108,3 +108,78 @@ def derive_multilabel_ink(rgb, inst, flt, topo_mask=None):
     ink[4] = other_dark.astype(np.float32)
     ink[0] = (ink[1:].max(axis=0) < 0.5).astype(np.float32)
     return ink
+
+
+def add_aged_dirty_paper(rgb, rng=None):
+    """Simule une vieille carte jaunie, sale et tachée (taches d'humidité + teinte sépia + grain papier)."""
+    rng = rng or random.Random()
+    np_rng = np.random.default_rng(rng.randint(0, 1 << 30))
+    h, w = rgb.shape[:2]
+    out = rgb.astype(np.float32)
+
+    # 1. Teinte jaunie / vieillie douce
+    warm = np.array([rng.uniform(0.98, 1.04), rng.uniform(0.93, 0.99), rng.uniform(0.80, 0.92)], dtype=np.float32)
+    out *= warm[None, None, :]
+
+    # 2. Taches d'humidité / saleté basse fréquence
+    stain = np_rng.normal(0.0, 1.0, (h // 32 + 2, w // 32 + 2)).astype(np.float32)
+    stain = ndi.gaussian_filter(stain, rng.uniform(1.2, 2.8))
+    stain = (stain - stain.min()) / (np.ptp(stain) + 1e-6)
+    stain = np.asarray(Image.fromarray((stain * 255).astype(np.uint8)).resize((w, h), Image.BICUBIC), np.float32) / 255.0
+    strength = rng.uniform(0.08, 0.22)
+    # zones sombres un peu brunies
+    blotch = np.clip((stain - 0.55) / 0.45, 0.0, 1.0)
+    out[:, :, 0] *= 1.0 - strength * 0.55 * blotch
+    out[:, :, 1] *= 1.0 - strength * 0.80 * blotch
+    out[:, :, 2] *= 1.0 - strength * 1.15 * blotch
+
+    # 3. Grain papier / poussière fine
+    grain = np_rng.normal(0.0, rng.uniform(3.0, 8.5), (h, w, 1)).astype(np.float32)
+    out += grain
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def add_scan_degradation(rgb, rng=None):
+    """Simule un mauvais scan : léger flou optique, décalage chromatique CMJN (1 px), et compression JPEG."""
+    import io as _io
+    rng = rng or random.Random()
+    out = rgb.copy()
+
+    # 1. Léger décalage d'un canal couleur (défaut de calage d'imprimerie ancienne)
+    if rng.random() < 0.55:
+        ch = rng.choice([0, 2])
+        dy, dx = rng.choice([-1, 0, 1]), rng.choice([-1, 0, 1])
+        out[:, :, ch] = np.roll(np.roll(out[:, :, ch], dy, axis=0), dx, axis=1)
+
+    # 2. Léger flou ou sous-échantillonnage scanner basse DPI
+    if rng.random() < 0.6:
+        h, w = out.shape[:2]
+        sc = rng.uniform(0.65, 0.90)
+        im = Image.fromarray(out).resize((int(w * sc), int(h * sc)), Image.BILINEAR).resize((w, h), Image.BICUBIC)
+        out = np.asarray(im, np.uint8)
+
+    # 3. Artefacts JPEG (vieux PDF scanné compressé)
+    if rng.random() < 0.8:
+        buf = _io.BytesIO()
+        Image.fromarray(out).save(buf, format="JPEG", quality=rng.randint(38, 72))
+        buf.seek(0)
+        out = np.asarray(Image.open(buf).convert("RGB"), np.uint8)
+    return out
+
+
+def add_double_fold(rgb, rng=None):
+    """Simule une carte pliée en 4 (pli horizontal + pli vertical avec fine usure claire d'encre)."""
+    rng = rng or random.Random()
+    out = add_paper_fold(rgb, rng=rng)
+    out = add_paper_fold(out, rng=rng)
+    h, w = out.shape[:2]
+    arr = out.astype(np.float32)
+    # Fine usure blanche/pâle le long d'un pli
+    if rng.random() < 0.5:
+        pos = rng.randint(int(w * 0.2), int(w * 0.8))
+        arr[:, max(0, pos - 1) : min(w, pos + 1), :] = np.clip(arr[:, max(0, pos - 1) : min(w, pos + 1), :] * 0.6 + 235 * 0.4, 0, 255)
+    else:
+        pos = rng.randint(int(h * 0.2), int(h * 0.8))
+        arr[max(0, pos - 1) : min(h, pos + 1), :, :] = np.clip(arr[max(0, pos - 1) : min(h, pos + 1), :, :] * 0.6 + 235 * 0.4, 0, 255)
+    return np.clip(arr, 0, 255).astype(np.uint8)
+
