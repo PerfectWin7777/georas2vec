@@ -17,6 +17,7 @@ import io
 import json
 import multiprocessing as mp
 import os
+import pickle
 import random
 import sys
 import time
@@ -115,9 +116,24 @@ def load_guard():
 
 # ------------------------------------------------------------------------------------------------ sources vectorielles
 def load_source(name, folder):
+    """Source prête à l'emploi, gardée sur disque après la première lecture (l'Australie met 2 min 30 à se charger)."""
+    p = Path(folder) / f"_{name}.pkl"
+    if p.exists():
+        return pickle.loads(p.read_bytes())
+    out = _load_source(name, folder)
+    tmp = p.with_suffix(f".{os.getpid()}")
+    tmp.write_bytes(pickle.dumps(out))
+    tmp.replace(p)
+    return out
+
+
+def _load_source(name, folder):
     """(Source, découpage) ; la graine `_seed(2026, nom)` redonne exactement les blocs du jeu v1."""
     def shp(d, pattern):
-        return sorted(Path(d).rglob(pattern))[0]
+        found = sorted(Path(d).rglob(pattern))
+        if not found:
+            raise FileNotFoundError(f"{name} : aucun {pattern} dans {d}")
+        return found[0]
     if name.startswith("BRGM-"):
         dep = name[5:]
         d = FS.unpack(f"GEO050K_HARM_{dep}.zip", folder)
@@ -136,7 +152,7 @@ def load_source(name, folder):
     else:
         st = {"USGS-California": "CA", "USGS-Nevada": "NV"}.get(name, name[-2:])
         d = FS.unpack(f"usgs_{st}geol_dd.zip", folder)
-        src = G.load_usgs_state(shp(d, "*geol_poly_dd.shp"), shp(d, "*geol_arc_dd.shp"), name)
+        src = G.load_usgs_state(shp(d, "*geol*poly*.shp"), shp(d, "*geol*arc*.shp"), name)
         src.px_range = (45.0, 380.0)
     return src, G.BlockSplit(src, BLOCK.get(name, 150e3), G._seed(SEED, name))
 
