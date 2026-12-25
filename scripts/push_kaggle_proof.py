@@ -60,6 +60,7 @@ def cmd_push():
         "enableGpu": True,
         "enableInternet": True,
         "dockerImagePinningType": "latest",
+        "datasetDataSources": [f"{user}/georas2vec-v3-mini"],
     }
     status, body = api_request("POST", f"{BASE_URL}/kernels/push", headers, payload)
     print(f"HTTP {status}")

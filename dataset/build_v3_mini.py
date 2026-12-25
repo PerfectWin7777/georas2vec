@@ -63,8 +63,11 @@ USGS_STATES = ["CA", "NV", "CO", "AZ", "UT", "ID"]
 def download_cached(url, dst, timeout=180):
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
+    is_zip = dst.suffix.lower() == ".zip"
     if dst.exists() and dst.stat().st_size > 10_000:
-        return dst
+        if not is_zip or zipfile.is_zipfile(dst):
+            return dst
+        dst.unlink(missing_ok=True)
     tmp = Path(str(dst) + ".part")
     for attempt in range(4):
         try:
@@ -75,9 +78,13 @@ def download_cached(url, dst, timeout=180):
                     if not chunk:
                         break
                     fh.write(chunk)
+            if is_zip and not zipfile.is_zipfile(tmp):
+                tmp.unlink(missing_ok=True)
+                raise zipfile.BadZipFile(f"Non-ZIP response from {url} (HTML/error page)")
             os.replace(tmp, dst)
             return dst
-        except Exception as e:
+        except Exception:
+            tmp.unlink(missing_ok=True)
             if attempt == 3:
                 raise
             time.sleep(3 * (attempt + 1))

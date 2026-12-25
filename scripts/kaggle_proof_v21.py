@@ -107,7 +107,7 @@ def main():
         if REPO_DIR.exists():
             shutil.rmtree(REPO_DIR)
         run_cmd(
-            ["git", "clone", "--depth", "1", "https://github.com/PerfectWin7777/georas2vec.git", str(REPO_DIR)],
+            ["git", "clone", "--depth", "1", "-b", "dev", "https://github.com/PerfectWin7777/georas2vec.git", str(REPO_DIR)],
             log_fh=log_fh,
         )
 
@@ -117,32 +117,47 @@ def main():
         env["PYTHONUNBUFFERED"] = "1"
         env["HF_FAST_PARQUET"] = "1"
 
-        log(f"\n=== [2/3] Génération Mini-Dataset v3 (3 398 tuiles, workers={workers}) dans {DATA_DIR} ===")
-        run_cmd(
-            [
-                sys.executable,
-                "-u",
-                "dataset/build_v3_mini.py",
-                "--raw-dir",
-                str(RAW_DIR),
-                "--out-dir",
-                str(DATA_DIR),
-                "--stage",
-                "all",
-                "--usgs-train",
-                "160",
-                "--usgs-eval",
-                "20",
-                "--workers",
-                workers,
-            ],
-            env=env,
-            cwd=REPO_DIR,
-            log_fh=log_fh,
-        )
+        # Détecte si le Mini-Dataset v3 est déjà monté via Kaggle Datasets (évite les pannes BRGM/USGS et gagne ~15 min)
+        mounted_candidates = [
+            Path("/kaggle/input/georas2vec-v3-mini"),
+            Path("/kaggle/input/datasets/tonywinter/georas2vec-v3-mini"),
+        ]
+        data_dir_use = None
+        for cand in mounted_candidates:
+            if cand.exists() and list(cand.glob("train-*.parquet")):
+                data_dir_use = cand
+                break
 
-        # Libère les sources brutes pour économiser /tmp
-        shutil.rmtree(RAW_DIR, ignore_errors=True)
+        if data_dir_use is not None:
+            log(f"\n=== [2/3] Mini-Dataset v3 déjà monté sur Kaggle -> {data_dir_use} ===")
+            for p in sorted(data_dir_use.glob("*.parquet")):
+                log(f"  - {p.name} ({p.stat().st_size / 1e6:.1f} MB)")
+        else:
+            data_dir_use = DATA_DIR
+            log(f"\n=== [2/3] Génération Mini-Dataset v3 (3 398 tuiles, workers={workers}) dans {DATA_DIR} ===")
+            run_cmd(
+                [
+                    sys.executable,
+                    "-u",
+                    "dataset/build_v3_mini.py",
+                    "--raw-dir",
+                    str(RAW_DIR),
+                    "--out-dir",
+                    str(DATA_DIR),
+                    "--stage",
+                    "all",
+                    "--usgs-train",
+                    "160",
+                    "--usgs-eval",
+                    "20",
+                    "--workers",
+                    workers,
+                ],
+                env=env,
+                cwd=REPO_DIR,
+                log_fh=log_fh,
+            )
+            shutil.rmtree(RAW_DIR, ignore_errors=True)
 
         log("\n=== [3/3] Duel complet GPU GeoRas2Vec v0.8 vs v2.1 (warm-start, batch=4x2=8, crop=448) ===")
         run_cmd(
@@ -151,7 +166,7 @@ def main():
                 "-u",
                 "training/run_gpu_proof_v21.py",
                 "--data-dir",
-                str(DATA_DIR),
+                str(data_dir_use),
                 "--out-dir",
                 str(WORK_DIR),
                 "--sep-steps",
@@ -192,7 +207,7 @@ def main():
                 log(f"[CLEAN] Supprimé {heavy}")
 
         # Copie optionnelle du rapport QC du Mini-Dataset v3
-        qc_p = DATA_DIR / "qc_report.json"
+        qc_p = data_dir_use / "qc_report.json"
         if qc_p.exists():
             shutil.copy2(qc_p, WORK_DIR / "qc_report_v3_mini.json")
 
