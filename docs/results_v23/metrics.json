@@ -1,0 +1,87 @@
+{
+  "version": "2.3",
+  "dataset": "PerfectWin/georas2vec-v4",
+  "init_from": "PerfectWin/georas2vec-model/v2.2-proof/best_fp16.pt",
+  "steps": 6000,
+  "batch": 4,
+  "grad_accum": 2,
+  "lr": 0.00012,
+  "best_val_score": 0.0826,
+  "calibrated_fthr_val": 0.2,
+  "unit_embed_benchmark": {
+    "queries": 1124,
+    "raw_lab_top1": 0.0,
+    "unit_emb_top1": 0.0,
+    "delta_top1": 0.0
+  },
+  "total_minutes": 73.05,
+  "cfg": {
+    "arch": "unetpp",
+    "encoder": "efficientnet-b4",
+    "sep_encoder": "resnet34",
+    "sep": true,
+    "sep_global_context": false,
+    "sep_ctx_type": "none",
+    "sep_multi_label": true,
+    "seg_coord_att": false,
+    "relational_emb": false,
+    "relational_lab": true,
+    "relational_weber": true,
+    "relational_barrier": false,
+    "relational_ink_barrier": true,
+    "emb_dim": 16,
+    "fault_strip": true,
+    "unit_embed": true,
+    "unit_embed_dim": 16,
+    "input": "rgb+lab",
+    "offsets": [
+      [
+        1,
+        0
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        3,
+        0
+      ],
+      [
+        0,
+        3
+      ],
+      [
+        9,
+        0
+      ],
+      [
+        0,
+        9
+      ],
+      [
+        9,
+        9
+      ],
+      [
+        9,
+        -9
+      ],
+      [
+        27,
+        0
+      ],
+      [
+        0,
+        27
+      ]
+    ],
+    "n_short": 2,
+    "aux_boundary": false,
+    "fault_types": false,
+    "mws_stride": 1,
+    "mws_min_size": 20,
+    "tile": 512,
+    "version": "2.3"
+  }
+}

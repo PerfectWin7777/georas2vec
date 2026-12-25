@@ -1,0 +1,294 @@
+=== [BOOT-V23] GeoRas2Vec / Rix v2.3 on Dataset v4 Global ===
+POD_ID=miqn13xja3yyeh | MAX_RUNTIME_SEC=5400
+Fri Dec 25 13:15:06 UTC 2026
+Fri Dec 25 13:15:06 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 595.112.07             Driver Version: 595.112.07     CUDA Version: 13.2     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA RTX A5000               On  |   00000000:CE:00.0 Off |                  Off |
+| 30%   26C    P8             27W /  230W |       4MiB /  24564MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+|        ID   ID                                                               Usage      |
+|=========================================================================================|
+|  No running processes found                                                             |
++-----------------------------------------------------------------------------------------+
+Filesystem      Size  Used Avail Use% Mounted on
+overlay          65G  221M   65G   1% /
+overlay          65G  221M   65G   1% /
+=== [1/4] Dépendances Python/SIG ===
+WARNING: Running pip as the 'root' user can result in broken permissions and conflicting behaviour with the system package manager, possibly rendering your system unusable.It is recommended to use a virtual environment instead: https://pip.pypa.io/warnings/venv. Use the --root-user-action option if you know what you are doing and want to suppress this warning.
+=== [2/4] Téléchargement du banc de test gelé v3_mini (367 tuiles) ===
+Dataset URL: https://www.kaggle.com/datasets/tonywinter/georas2vec-v3-mini
+License(s): CC0-1.0
+Downloading georas2vec-v3-mini.zip to /workspace/v3_mini
+  0%|          | 0.00/1.62G [00:00<?, ?B/s]  0%|          | 2.00M/1.62G [00:00<01:34, 18.2MB/s]  2%|▏         | 25.0M/1.62G [00:00<00:12, 140MB/s]   3%|▎         | 48.0M/1.62G [00:00<00:09, 182MB/s]  4%|▍         | 72.0M/1.62G [00:00<00:08, 205MB/s]  6%|▌         | 96.0M/1.62G [00:00<00:07, 220MB/s]  7%|▋         | 120M/1.62G [00:00<00:07, 229MB/s]   9%|▊         | 142M/1.62G [00:00<00:12, 126MB/s] 10%|█         | 166M/1.62G [00:01<00:10, 150MB/s] 11%|█▏        | 189M/1.62G [00:01<00:09, 170MB/s] 13%|█▎        | 210M/1.62G [00:01<00:14, 106MB/s] 14%|█▍        | 233M/1.62G [00:01<00:11, 128MB/s] 16%|█▌        | 257M/1.62G [00:01<00:09, 151MB/s] 17%|█▋        | 278M/1.62G [00:01<00:08, 165MB/s] 18%|█▊        | 302M/1.62G [00:01<00:07, 184MB/s] 20%|█▉        | 325M/1.62G [00:02<00:07, 198MB/s] 21%|██        | 348M/1.62G [00:02<00:06, 207MB/s] 22%|██▏       | 372M/1.62G [00:02<00:06, 218MB/s] 24%|██▍       | 395M/1.62G [00:02<00:05, 223MB/s] 25%|██▌       | 418M/1.62G [00:02<00:06, 208MB/s] 27%|██▋       | 447M/1.62G [00:02<00:05, 233MB/s] 28%|██▊       | 471M/1.62G [00:02<00:05, 236MB/s] 30%|██▉       | 495M/1.62G [00:02<00:05, 239MB/s] 31%|███▏      | 519M/1.62G [00:02<00:05, 235MB/s] 33%|███▎      | 542M/1.62G [00:03<00:04, 236MB/s] 34%|███▍      | 565M/1.62G [00:03<00:05, 214MB/s] 36%|███▌      | 592M/1.62G [00:03<00:04, 233MB/s] 37%|███▋      | 615M/1.62G [00:03<00:04, 234MB/s] 39%|███▊      | 638M/1.62G [00:03<00:04, 232MB/s] 40%|████      | 662M/1.62G [00:03<00:04, 234MB/s] 41%|████▏     | 686M/1.62G [00:03<00:04, 236MB/s] 43%|████▎     | 710M/1.62G [00:03<00:04, 239MB/s] 44%|████▍     | 733M/1.62G [00:03<00:04, 240MB/s] 46%|████▌     | 756M/1.62G [00:04<00:03, 240MB/s] 47%|████▋     | 779M/1.62G [00:04<00:03, 240MB/s] 48%|████▊     | 802M/1.62G [00:04<00:03, 237MB/s] 50%|████▉     | 826M/1.62G [00:04<00:03, 240MB/s] 51%|█████▏    | 850M/1.62G [00:04<00:03, 241MB/s] 53%|█████▎    | 873M/1.62G [00:04<00:03, 222MB/s] 54%|█████▍    | 900M/1.62G [00:04<00:03, 237MB/s] 56%|█████▌    | 923M/1.62G [00:04<00:03, 238MB/s] 57%|█████▋    | 946M/1.62G [00:04<00:03, 207MB/s] 59%|█████▊    | 971M/1.62G [00:05<00:03, 220MB/s] 60%|██████    | 995M/1.62G [00:05<00:03, 227MB/s] 62%|██████▏   | 0.99G/1.62G [00:05<00:02, 230MB/s] 63%|██████▎   | 1.02G/1.62G [00:05<00:04, 159MB/s] 65%|██████▍   | 1.04G/1.62G [00:05<00:03, 189MB/s] 66%|██████▌   | 1.07G/1.62G [00:05<00:03, 191MB/s] 67%|██████▋   | 1.09G/1.62G [00:05<00:02, 202MB/s] 69%|██████▉   | 1.11G/1.62G [00:05<00:02, 207MB/s] 70%|███████   | 1.13G/1.62G [00:06<00:02, 181MB/s] 71%|███████▏  | 1.15G/1.62G [00:06<00:02, 180MB/s] 73%|███████▎  | 1.17G/1.62G [00:06<00:02, 198MB/s] 74%|███████▍  | 1.20G/1.62G [00:06<00:02, 208MB/s] 76%|███████▌  | 1.22G/1.62G [00:06<00:01, 217MB/s] 77%|███████▋  | 1.24G/1.62G [00:06<00:01, 224MB/s] 78%|███████▊  | 1.27G/1.62G [00:06<00:01, 228MB/s] 80%|███████▉  | 1.29G/1.62G [00:06<00:01, 232MB/s] 81%|████████▏ | 1.31G/1.62G [00:06<00:01, 236MB/s] 83%|████████▎ | 1.34G/1.62G [00:07<00:01, 237MB/s] 84%|████████▍ | 1.36G/1.62G [00:07<00:01, 238MB/s] 86%|████████▌ | 1.38G/1.62G [00:07<00:01, 238MB/s] 87%|████████▋ | 1.41G/1.62G [00:07<00:00, 239MB/s] 88%|████████▊ | 1.43G/1.62G [00:07<00:00, 233MB/s] 90%|████████▉ | 1.45G/1.62G [00:07<00:00, 236MB/s] 91%|█████████ | 1.47G/1.62G [00:07<00:00, 236MB/s] 93%|█████████▎| 1.50G/1.62G [00:07<00:00, 235MB/s] 94%|█████████▍| 1.52G/1.62G [00:07<00:00, 234MB/s] 95%|█████████▌| 1.54G/1.62G [00:08<00:00, 191MB/s] 97%|█████████▋| 1.56G/1.62G [00:08<00:00, 202MB/s] 98%|█████████▊| 1.59G/1.62G [00:08<00:00, 211MB/s]100%|█████████▉| 1.61G/1.62G [00:08<00:00, 220MB/s]100%|██████████| 1.62G/1.62G [00:08<00:00, 207MB/s]
+
+total 1.7G
+-rw-r--r-- 1 root root 3.9K Dec 25 13:15 README.md
+-rw-r--r-- 1 root root 378K Dec 25 13:15 index.csv
+-rw-r--r-- 1 root root  785 Dec 25 13:15 qc_report.json
+-rw-r--r-- 1 root root 171M Dec 25 13:15 test-00000.parquet
+-rw-r--r-- 1 root root 243M Dec 25 13:15 train-00000.parquet
+-rw-r--r-- 1 root root 248M Dec 25 13:15 train-00001.parquet
+-rw-r--r-- 1 root root 243M Dec 25 13:15 train-00002.parquet
+-rw-r--r-- 1 root root 248M Dec 25 13:15 train-00003.parquet
+-rw-r--r-- 1 root root 253M Dec 25 13:15 train-00004.parquet
+-rw-r--r-- 1 root root  99M Dec 25 13:15 train-00005.parquet
+-rw-r--r-- 1 root root 155M Dec 25 13:15 validation-00000.parquet
+=== [3/4] Entraînement & Évaluation GeoRas2Vec v2.3 (6000 pas, warm-start v2.2 -> Dataset v4) ===
+=== GeoRas2Vec / Rix v2.3 Training on PerfectWin/georas2vec-v4 | device=cuda ===
+[WARM-START] Loaded v2.2-proof/best_fp16.pt -> v2.3 (missing=8, unexpected=0)
+[DATA] Downloaded shards from PerfectWin/georas2vec-v4: train=40, val=2, test=2
+[VAL] total=1778 | tracked=120 (real=60)
+[REAL ANCHOR] 2454 real-scan train tiles pinned in sampling pool
+  [POOL 0] loaded 8000 tiles from 6 shards | RSS=6040 Mo
+  pas     1/6000 | loss=0.9774 (aff=0.351 flt=0.670 ue=0.362) | 0.1m | ETA 341.4m | RSS=8031 Mo
+  pas   100/6000 | loss=0.8691 (aff=0.346 flt=0.575 ue=0.252) | 1.0m | ETA 60.9m | RSS=8121 Mo
+  pas   200/6000 | loss=0.8194 (aff=0.345 flt=0.524 ue=0.221) | 2.0m | ETA 58.3m | RSS=8037 Mo
+  pas   300/6000 | loss=0.8064 (aff=0.342 flt=0.517 ue=0.203) | 3.0m | ETA 56.5m | RSS=8037 Mo
+  pas   400/6000 | loss=0.7878 (aff=0.338 flt=0.502 ue=0.192) | 3.9m | ETA 55.1m | RSS=8037 Mo
+  pas   500/6000 | loss=0.7785 (aff=0.337 flt=0.493 ue=0.186) | 4.9m | ETA 54.0m | RSS=8037 Mo
+  pas   600/6000 | loss=0.7761 (aff=0.337 flt=0.492 ue=0.181) | 5.9m | ETA 52.8m | RSS=8037 Mo
+  [POOL 1] loaded 8000 tiles from 6 shards | RSS=8146 Mo
+  pas   700/6000 | loss=0.7802 (aff=0.341 flt=0.494 ue=0.177) | 6.9m | ETA 52.5m | RSS=8149 Mo
+  pas   800/6000 | loss=0.7820 (aff=0.344 flt=0.494 ue=0.173) | 7.9m | ETA 51.2m | RSS=8149 Mo
+  pas   900/6000 | loss=0.7821 (aff=0.345 flt=0.493 ue=0.169) | 8.8m | ETA 50.0m | RSS=8149 Mo
+  pas  1000/6000 | loss=0.7816 (aff=0.347 flt=0.492 ue=0.167) | 9.8m | ETA 49.0m | RSS=8149 Mo
+  pas  1100/6000 | loss=0.7795 (aff=0.347 flt=0.489 ue=0.165) | 10.8m | ETA 47.9m | RSS=8149 Mo
+  pas  1200/6000 | loss=0.7788 (aff=0.347 flt=0.489 ue=0.162) | 11.7m | ETA 46.9m | RSS=8149 Mo
+  [POOL 2] loaded 8000 tiles from 6 shards | RSS=8776 Mo
+  pas  1300/6000 | loss=0.7830 (aff=0.350 flt=0.492 ue=0.160) | 12.8m | ETA 46.4m | RSS=8877 Mo
+  pas  1400/6000 | loss=0.7863 (aff=0.351 flt=0.494 ue=0.158) | 13.8m | ETA 45.4m | RSS=8814 Mo
+  pas  1500/6000 | loss=0.7888 (aff=0.353 flt=0.497 ue=0.155) | 14.8m | ETA 44.5m | RSS=8804 Mo
+  VALIDATION (EMA): {"step": 1500, "minutes": 16.09, "loss": 0.7888, "ema_score": 0.0837, "ema_reel": 0.0765, "ema_synth": 0.091, "ema_brgm": null, "ema_F1": 0.9061}
+  -> Nouveau meilleur best_fp16.pt (val_score=0.0837)
+  pas  1600/6000 | loss=0.8270 (aff=0.378 flt=0.522 ue=0.127) | 17.2m | ETA 47.2m | RSS=7835 Mo
+  pas  1700/6000 | loss=0.8255 (aff=0.376 flt=0.523 ue=0.125) | 18.2m | ETA 46.1m | RSS=7835 Mo
+  pas  1800/6000 | loss=0.8183 (aff=0.370 flt=0.522 ue=0.123) | 19.2m | ETA 44.9m | RSS=7835 Mo
+  [POOL 3] loaded 8000 tiles from 6 shards | RSS=9009 Mo
+  pas  1900/6000 | loss=0.8361 (aff=0.370 flt=0.544 ue=0.124) | 20.5m | ETA 44.2m | RSS=9009 Mo
+  pas  2000/6000 | loss=0.8432 (aff=0.371 flt=0.551 ue=0.123) | 21.5m | ETA 43.0m | RSS=9009 Mo
+  pas  2100/6000 | loss=0.8487 (aff=0.373 flt=0.556 ue=0.122) | 22.6m | ETA 42.0m | RSS=9009 Mo
+  pas  2200/6000 | loss=0.8535 (aff=0.374 flt=0.562 ue=0.122) | 23.6m | ETA 40.8m | RSS=9009 Mo
+  pas  2300/6000 | loss=0.8564 (aff=0.374 flt=0.565 ue=0.121) | 24.7m | ETA 39.7m | RSS=9009 Mo
+  pas  2400/6000 | loss=0.8581 (aff=0.376 flt=0.565 ue=0.121) | 25.7m | ETA 38.6m | RSS=9009 Mo
+  [POOL 4] loaded 8000 tiles from 6 shards | RSS=9882 Mo
+  pas  2500/6000 | loss=0.8671 (aff=0.378 flt=0.574 ue=0.120) | 26.9m | ETA 37.7m | RSS=9884 Mo
+  pas  2600/6000 | loss=0.8724 (aff=0.380 flt=0.579 ue=0.119) | 28.0m | ETA 36.7m | RSS=9884 Mo
+  pas  2700/6000 | loss=0.8793 (aff=0.382 flt=0.585 ue=0.118) | 29.1m | ETA 35.6m | RSS=9884 Mo
+  pas  2800/6000 | loss=0.8835 (aff=0.383 flt=0.589 ue=0.118) | 30.3m | ETA 34.6m | RSS=9884 Mo
+  pas  2900/6000 | loss=0.8884 (aff=0.384 flt=0.593 ue=0.117) | 31.4m | ETA 33.5m | RSS=9885 Mo
+  pas  3000/6000 | loss=0.8930 (aff=0.385 flt=0.598 ue=0.116) | 32.5m | ETA 32.5m | RSS=9885 Mo
+  VALIDATION (EMA): {"step": 3000, "minutes": 33.3, "loss": 0.893, "ema_score": 0.0826, "ema_reel": 0.0625, "ema_synth": 0.1028, "ema_brgm": null, "ema_F1": 0.9072}
+  -> Nouveau meilleur best_fp16.pt (val_score=0.0826)
+  [POOL 5] loaded 7213 tiles from 6 shards | RSS=9307 Mo
+  pas  3100/6000 | loss=0.7850 (aff=0.352 flt=0.505 ue=0.118) | 34.5m | ETA 32.3m | RSS=9307 Mo
+  pas  3200/6000 | loss=0.8081 (aff=0.350 flt=0.534 ue=0.122) | 35.5m | ETA 31.1m | RSS=9307 Mo
+  pas  3300/6000 | loss=0.8062 (aff=0.356 flt=0.525 ue=0.121) | 36.6m | ETA 30.0m | RSS=9307 Mo
+  pas  3400/6000 | loss=0.8039 (aff=0.357 flt=0.521 ue=0.120) | 37.7m | ETA 28.8m | RSS=9307 Mo
+  pas  3500/6000 | loss=0.7989 (aff=0.355 flt=0.517 ue=0.120) | 38.8m | ETA 27.7m | RSS=9307 Mo
+  pas  3600/6000 | loss=0.7929 (aff=0.354 flt=0.511 ue=0.120) | 39.9m | ETA 26.6m | RSS=9307 Mo
+  [POOL 6] loaded 8000 tiles from 6 shards | RSS=9474 Mo
+  pas  3700/6000 | loss=0.7949 (aff=0.354 flt=0.513 ue=0.121) | 41.1m | ETA 25.6m | RSS=9474 Mo
+  pas  3800/6000 | loss=0.7945 (aff=0.354 flt=0.513 ue=0.122) | 42.2m | ETA 24.4m | RSS=9474 Mo
+  pas  3900/6000 | loss=0.7906 (aff=0.353 flt=0.508 ue=0.122) | 43.3m | ETA 23.3m | RSS=9474 Mo
+  pas  4000/6000 | loss=0.7904 (aff=0.352 flt=0.510 ue=0.123) | 44.3m | ETA 22.2m | RSS=9474 Mo
+  pas  4100/6000 | loss=0.7938 (aff=0.352 flt=0.514 ue=0.123) | 45.4m | ETA 21.0m | RSS=9474 Mo
+  pas  4200/6000 | loss=0.7959 (aff=0.352 flt=0.516 ue=0.123) | 46.5m | ETA 19.9m | RSS=9474 Mo
+  [POOL 7] loaded 8000 tiles from 6 shards | RSS=8989 Mo
+  pas  4300/6000 | loss=0.7957 (aff=0.352 flt=0.516 ue=0.123) | 47.6m | ETA 18.8m | RSS=8989 Mo
+  pas  4400/6000 | loss=0.7939 (aff=0.352 flt=0.514 ue=0.123) | 48.7m | ETA 17.7m | RSS=8989 Mo
+  pas  4500/6000 | loss=0.7922 (aff=0.351 flt=0.513 ue=0.123) | 49.8m | ETA 16.6m | RSS=8989 Mo
+  VALIDATION (EMA): {"step": 4500, "minutes": 50.52, "loss": 0.7922, "ema_score": 0.0831, "ema_reel": 0.0725, "ema_synth": 0.0936, "ema_brgm": null, "ema_F1": 0.8969}
+  pas  4600/6000 | loss=0.7616 (aff=0.340 flt=0.488 ue=0.127) | 51.5m | ETA 15.7m | RSS=8996 Mo
+  pas  4700/6000 | loss=0.7778 (aff=0.345 flt=0.501 ue=0.126) | 52.6m | ETA 14.5m | RSS=8996 Mo
+  pas  4800/6000 | loss=0.7585 (aff=0.347 flt=0.476 ue=0.126) | 53.6m | ETA 13.4m | RSS=8996 Mo
+  [POOL 8] loaded 8000 tiles from 6 shards | RSS=9230 Mo
+  pas  4900/6000 | loss=0.7570 (aff=0.348 flt=0.472 ue=0.123) | 54.7m | ETA 12.3m | RSS=9230 Mo
+  pas  5000/6000 | loss=0.7521 (aff=0.349 flt=0.466 ue=0.122) | 55.8m | ETA 11.2m | RSS=9230 Mo
+  pas  5100/6000 | loss=0.7511 (aff=0.349 flt=0.465 ue=0.121) | 56.8m | ETA 10.0m | RSS=9230 Mo
+  pas  5200/6000 | loss=0.7500 (aff=0.348 flt=0.465 ue=0.120) | 57.9m | ETA 8.9m | RSS=9230 Mo
+  pas  5300/6000 | loss=0.7482 (aff=0.349 flt=0.461 ue=0.119) | 58.9m | ETA 7.8m | RSS=9230 Mo
+  pas  5400/6000 | loss=0.7438 (aff=0.349 flt=0.457 ue=0.119) | 59.9m | ETA 6.7m | RSS=9230 Mo
+  [POOL 9] loaded 8000 tiles from 6 shards | RSS=9466 Mo
+  pas  5500/6000 | loss=0.7573 (aff=0.352 flt=0.469 ue=0.117) | 61.0m | ETA 5.5m | RSS=9466 Mo
+  pas  5600/6000 | loss=0.7671 (aff=0.355 flt=0.478 ue=0.117) | 62.1m | ETA 4.4m | RSS=9466 Mo
+  pas  5700/6000 | loss=0.7758 (aff=0.358 flt=0.486 ue=0.116) | 63.1m | ETA 3.3m | RSS=9466 Mo
+  pas  5800/6000 | loss=0.7835 (aff=0.360 flt=0.494 ue=0.115) | 64.2m | ETA 2.2m | RSS=9466 Mo
+  pas  5900/6000 | loss=0.7898 (aff=0.362 flt=0.499 ue=0.114) | 65.2m | ETA 1.1m | RSS=9466 Mo
+  pas  6000/6000 | loss=0.7944 (aff=0.363 flt=0.503 ue=0.114) | 66.2m | ETA 0.0m | RSS=9466 Mo
+  VALIDATION (EMA): {"step": 6000, "minutes": 66.95, "loss": 0.7944, "ema_score": 0.0853, "ema_reel": 0.0703, "ema_synth": 0.1003, "ema_brgm": null, "ema_F1": 0.9108}
+
+=== PHASE C : Calibration seuil failles sur VALIDATION (zéro fuite test) ===
+ thr  F1_val_all  P_val_brgm  R_val_brgm  F1_val_brgm    obj
+0.10      0.9262         0.0         0.0          0.0 0.4631
+0.15      0.9349         0.0         0.0          0.0 0.4674
+0.20      0.9373         0.0         0.0          0.0 0.4686
+0.25      0.9372         0.0         0.0          0.0 0.4686
+0.30      0.9357         0.0         0.0          0.0 0.4679
+0.35      0.9339         0.0         0.0          0.0 0.4670
+0.40      0.9320         0.0         0.0          0.0 0.4660
+0.50      0.9268         0.0         0.0          0.0 0.4634
+  -> Seuil optimal validation : fthr = 0.20
+[TEST] Loaded 367 test tiles
+
+=== RÉSULTATS TEST v2.3 (SEUIL 0.30) ===
+                             groupe  tuiles  ARAND  bord_F  petites  p40_200  grandes  surface  F1_failles  F1_f05
+                    BRGM-50k / real      80 0.1586  0.4531   0.2077   0.0658   0.6402   0.8361      0.4823  0.4111
+         BRGM-50k-synth / synthetic     100 0.0798  0.9358   0.7368   0.6904   0.8888   0.9337      0.8691  0.8741
+           GA-Australia / synthetic      12 0.1549  0.8684   0.6009   0.5525   0.7447   0.8453      0.6524  0.6164
+                GEO-LiM / synthetic      10 0.0500  0.9604   0.9262   0.9225   0.9392   0.9302         NaN     NaN
+                        GMNA / real      30 0.1019  0.4268   0.5798   0.3356   0.7901   0.9302      0.4698  0.3415
+        UNESCO-Ethiopia / synthetic      10 0.0242  0.9408   0.8235   0.7037   1.0000   0.9991         NaN     NaN
+                USGS-AZ / synthetic      20 0.1109  0.8948   0.7768   0.6849   0.8595   0.8933      0.9820  0.9840
+                USGS-CA / synthetic      20 0.1910  0.8303   0.5620   0.4945   0.7547   0.8201      0.9552  0.9542
+                USGS-CO / synthetic      20 0.2394  0.8706   0.6788   0.6210   0.8052   0.8370      0.9333  0.9370
+                USGS-ID / synthetic      20 0.0511  0.8971   0.6636   0.5504   0.8519   0.9397      0.9722  0.9746
+                USGS-NV / synthetic      25 0.1582  0.8830   0.6346   0.5949   0.8579   0.8729      0.9280  0.9275
+                USGS-UT / synthetic      20 0.2501  0.8047   0.5234   0.5254   0.6464   0.7450      0.9687  0.9716
+                       TEST COMPLET     367 0.1284  0.7632   0.6548   0.6010   0.8163   0.8828      0.8364  0.8188
+            STRESS Topo (60 tuiles)      60 0.1643  0.7379   0.5634   0.5084   0.7478   0.8329      0.8719  0.8574
+STRESS Couleurs proches (60 tuiles)      60 0.1593  0.7572   0.6143   0.5595   0.7861   0.8503      0.8832  0.8695
+
+=== RÉSULTATS TEST v2.3 (SEUIL CALIBRÉ VAL fthr=0.20) ===
+                     groupe  tuiles  ARAND  bord_F  petites  p40_200  grandes  surface  F1_failles  F1_f05
+            BRGM-50k / real      80 0.1586  0.4531   0.2077   0.0658   0.6402   0.8361      0.5298  0.4111
+ BRGM-50k-synth / synthetic     100 0.0798  0.9358   0.7368   0.6904   0.8888   0.9337      0.8622  0.8741
+   GA-Australia / synthetic      12 0.1549  0.8684   0.6009   0.5525   0.7447   0.8453      0.6768  0.6164
+        GEO-LiM / synthetic      10 0.0500  0.9604   0.9262   0.9225   0.9392   0.9302         NaN     NaN
+                GMNA / real      30 0.1019  0.4268   0.5798   0.3356   0.7901   0.9302      0.5840  0.3415
+UNESCO-Ethiopia / synthetic      10 0.0242  0.9408   0.8235   0.7037   1.0000   0.9991         NaN     NaN
+        USGS-AZ / synthetic      20 0.1109  0.8948   0.7768   0.6849   0.8595   0.8933      0.9800  0.9840
+        USGS-CA / synthetic      20 0.1910  0.8303   0.5620   0.4945   0.7547   0.8201      0.9542  0.9542
+        USGS-CO / synthetic      20 0.2394  0.8706   0.6788   0.6210   0.8052   0.8370      0.9282  0.9370
+        USGS-ID / synthetic      20 0.0511  0.8971   0.6636   0.5504   0.8519   0.9397      0.9692  0.9746
+        USGS-NV / synthetic      25 0.1582  0.8830   0.6346   0.5949   0.8579   0.8729      0.9259  0.9275
+        USGS-UT / synthetic      20 0.2501  0.8047   0.5234   0.5254   0.6464   0.7450      0.9651  0.9716
+               TEST COMPLET     367 0.1284  0.7632   0.6548   0.6010   0.8163   0.8828      0.8483  0.8188
+/workspace/georas2vec/training/train_v23_v4.py:226: UserWarning: The given NumPy array is not writable, and PyTorch does not support non-writable tensors. This means writing to this tensor will result in undefined behavior. You may want to copy the array to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at ../torch/csrc/utils/tensor_numpy.cpp:206.)
+  x = torch.from_numpy(np.ascontiguousarray(rgb).transpose(2, 0, 1)).unsqueeze(0).to(device)
+
+=== BENCHMARK UNIT-EMBED-HEAD (v2.3 vs Lab brut) === {
+  "queries": 1124,
+  "raw_lab_top1": 0.0,
+  "unit_emb_top1": 0.0,
+  "delta_top1": 0.0
+}
+[VISUAL QC] Saved v23_visual_check.png
+Processing Files (0 / 0)      : |          |  0.00B /  0.00B            
+New Data Upload               : |          |  0.00B /  0.00B            [A
+
+  ...pace/v23_out/best_fp16.pt:   0%|          |  131kB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt:   0%|          |  131kB / 91.2MB            [A[AProcessing Files (0 / 1)      :   0%|          |  131kB / 91.2MB,   ???B/s  
+
+  ...pace/v23_out/best_fp16.pt:   0%|          |  131kB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt:   0%|          |  131kB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt:   0%|          |  131kB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt:   1%|▏         | 1.18MB / 91.2MB            [A[AProcessing Files (0 / 1)      :   1%|▏         | 1.18MB / 91.2MB,  116kB/s  
+New Data Upload               :   1%|          | 1.05MB / 91.1MB,  103kB/s  [A
+
+  ...pace/v23_out/best_fp16.pt:  42%|████▏     | 38.4MB / 91.2MB            [A[AProcessing Files (0 / 1)      :  42%|████▏     | 38.4MB / 91.2MB, 3.77MB/s  
+New Data Upload               :  42%|████▏     | 38.3MB / 91.1MB, 3.76MB/s  [A
+
+  ...pace/v23_out/best_fp16.pt:  88%|████████▊ | 80.3MB / 91.2MB            [A[AProcessing Files (0 / 1)      :  88%|████████▊ | 80.3MB / 91.2MB, 7.83MB/s  
+New Data Upload               :  88%|████████▊ | 80.2MB / 91.1MB, 7.82MB/s  [A
+
+  ...pace/v23_out/best_fp16.pt:  88%|████████▊ | 80.3MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[AProcessing Files (0 / 1)      : 100%|█████████▉| 91.2MB / 91.2MB, 8.75MB/s  
+New Data Upload               : 100%|█████████▉| 91.1MB / 91.1MB, 8.73MB/s  [A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[AProcessing Files (0 / 1)      : 100%|█████████▉| 91.2MB / 91.2MB, 8.33MB/s  
+New Data Upload               : 100%|█████████▉| 91.1MB / 91.1MB, 8.32MB/s  [A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|█████████▉| 91.2MB / 91.2MB            [A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|██████████| 91.2MB / 91.2MB            [A[AProcessing Files (1 / 1)      : 100%|██████████| 91.2MB / 91.2MB, 7.57MB/s  
+New Data Upload               : 100%|██████████| 91.1MB / 91.1MB, 7.56MB/s  [A
+
+
+Validating                    :           |   0%            [A[A[A
+
+
+Validating                    :           |   0%            [A[A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|██████████| 91.2MB / 91.2MB            [A[A
+
+
+Validating                    :           |   0%            [A[A[A
+
+  ...pace/v23_out/best_fp16.pt: 100%|██████████| 91.2MB / 91.2MB            [A[A
+
+
+Validating                    : ██████████| 100%            [A[A[AProcessing Files (1 / 1)      : 100%|██████████| 91.2MB / 91.2MB, 7.45MB/s  
+New Data Upload               : 100%|██████████| 91.1MB / 91.1MB, 7.44MB/s  
+Validating                    : ██████████| 100%            
+  ...pace/v23_out/best_fp16.pt: 100%|██████████| 91.2MB / 91.2MB            
+Processing Files (0 / 0)      : |          |  0.00B /  0.00B            
+New Data Upload               : |          |  0.00B /  0.00B            [A
+
+  ..._out/v23_visual_check.png: 100%|██████████|  451kB /  451kB            [A[A
+
+  ..._out/v23_visual_check.png: 100%|██████████|  451kB /  451kB            [A[AProcessing Files (1 / 1)      : 100%|██████████|  451kB /  451kB,   ???B/s  
+New Data Upload               : 100%|██████████|  451kB /  451kB,   ???B/s  [A
+
+  ..._out/v23_visual_check.png: 100%|██████████|  451kB /  451kB            [A[A
+
+  ..._out/v23_visual_check.png: 100%|██████████|  451kB /  451kB            [A[A
+
+  ..._out/v23_visual_check.png: 100%|██████████|  451kB /  451kB            [A[A
+
+
+Validating                    :           |   0%            [A[A[A
+
+
+Validating                    :           |   0%            [A[A[A
+
+  ..._out/v23_visual_check.png: 100%|██████████|  451kB /  451kB            [A[A
+
+
+Validating                    : ██████████| 100%            [A[A[AProcessing Files (1 / 1)      : 100%|██████████|  451kB /  451kB, 43.3kB/s  
+New Data Upload               : 100%|██████████|  451kB /  451kB, 43.3kB/s  
+Validating                    : ██████████| 100%            
+  ..._out/v23_visual_check.png: 100%|██████████|  451kB /  451kB            
+[HF-UP] Uploaded v2.3 artifacts to PerfectWin/georas2vec-model/v2.3/
+=== [4/4] DONE GeoRas2Vec v2.3 terminé avec succès ===
+Fri Dec 25 14:30:55 UTC 2026
+=== [SHUTDOWN-V23] exit_code=0 at Fri Dec 25 14:30:55 UTC 2026 ===

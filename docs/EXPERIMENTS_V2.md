@@ -429,3 +429,42 @@ Fichiers bruts archivés dans [`docs/results_benchmark_darpa/`](results_benchmar
    - Mode diagnostic optionnel (`debug_attrs=True` ou `GEORAS2VEC_DEBUG_ATTRS=1`) : réactive `source`, `confidence`, `text_read`, `suggestions`, `map_colour`, `area_km2`.
 
 Fichiers bruts archivés dans [`docs/results_v4_dataset/`](results_v4_dataset/).
+
+---
+
+## 12. Expérience `v2.3` sur Dataset Global v4 (6 000 pas, RunPod RTX A5000) & Diagnostic de dilution des vrais scans — 25 décembre 2026
+
+### 12.1 Protocole & Coût
+- **Infrastructure** : RunPod `NVIDIA RTX A5000 (24 Go VRAM, SECURE)` (`0,27 $/h`, pod `miqn13xja3yyeh`), durée totale **`73,05 min`**, coût **`~0,365 $`**, auto-détruit proprement (`pods = []`, solde restant **`2,2778 $`**).
+- **Entraînement** : warm-start `v2.2-proof/best_fp16.pt → v2.3` (`UnitEmbedHead`, `detach_trunk=True`), `6 000` pas (`batch=4×2=8`, `crop=448`, `lr=1.2e-4`, `w_unit_emb=0.25`) sur `PerfectWin/georas2vec-v4` (`43 040` tuiles).
+- **Artefacts uploadés** : `PerfectWin/georas2vec-model/v2.3/` (`best_fp16.pt`, `metrics.json`, `history.csv`, `v23_test_metrics.csv`, `v23_calibrated_test_metrics.csv`, `v23_visual_check.png`, `run.log`) — **sans toucher `best_fp16.pt` (v0.8) ni `v2.2-proof/best_fp16.pt`**.
+
+### 12.2 Comparaison honnête `v0.8` vs `v2.2` vs `v2.3` sur le banc de test gelé (`367` tuiles + `120` stress)
+
+| Groupe de test | `v0.8` (ARAND / F1) | **`v2.2` (ARAND / F1)** | `v2.3` (ARAND / F1) | Constat |
+|---|---:|---:|---:|---|
+| **`BRGM-50k / real`** (`80` vrais scans, Calvados 014) | `0.1285` / `0.3356` | **`0.136` / `0.6616`** *(cal `0.15`)* | `0.1586` / `0.5298` *(cal `0.20`)* | **Régression sur vrais scans** (`v2.2` reste nettement meilleur) |
+| **`GMNA / real`** (`30` vrais scans) | `0.0678` / `0.3407` | **`0.082` / `0.9042`** | `0.1019` / `0.5840` | **Régression sur vrais scans** (`v2.2` reste nettement meilleur) |
+| `GA-Australia / synthetic` (`12` tuiles) | `0.1481` / `0.5882` | `0.152` / `0.601` | `0.1549` / **`0.6768`** | **+7,6 pts F1** sur synthétique hors-domaine |
+| `GEO-LiM / synthetic` (`10` tuiles) | `0.0580` / — | `0.054` / — | **`0.0500`** / — | Meilleur ARAND |
+| `UNESCO-Ethiopia / synthetic` (`10` tuiles) | `0.0283` / — | `0.027` / — | **`0.0242`** / — | Meilleur ARAND (`surface = 99,9 %`) |
+| `STRESS Topo` (`60` tuiles) | `0.1498` / `0.8229` | `0.149` / `0.850` | `0.1643` / **`0.8719`** | **+2,2 pts F1** sous fond topo |
+| `STRESS Couleurs proches` (`60` tuiles) | `0.1415` / `0.8337` | `0.141` / `0.861` | `0.1593` / **`0.8832`** | **+2,2 pts F1** sous couleurs proches |
+| **`TEST COMPLET`** (`367` tuiles) | `0.1165` / `0.8005` | **`0.1160` / `0.8971`** | `0.1284` / `0.8483` | **`v2.2` conserve la couronne globale** |
+
+### 12.3 Diagnostic scientifique exact (leçon majeure pour l'article EarthArXiv)
+Cette expérience apporte une **preuve expérimentale précieuse** :
+1. **Pourquoi `v2.3` progresse sur les cartes synthétiques et les stress-tests (`+2` à `+7,6` pts F1 failles), mais régresse sur les vrais scans (`BRGM-real` et `GMNA-real`) ?**
+   - **Cause 1 — Dilution des vrais scans dans le Dataset v4** : le Dataset v4 contient `86,2 %` de synthétique et seulement `13,8 %` de tuiles réelles (dont `< 2 %` de vrais scans BRGM non dégradés). Dans `train_v23_v4.py`, `real_anchor` s'est arrêté aux `2 454` premières tuiles `kind == 'real'` rencontrées dans les shards (majoritairement des copies *dégradées* de GMNA), diluant les vrais scans BRGM propres.
+   - **Cause 2 — Sélection de checkpoint aveugle sur BRGM** : dans `history.csv`, `ema_brgm` vaut `null` car `val_real[:60]` n'a pris que les 60 premières tuiles réelles de validation (GMNA), excluant `Manche 050` (BRGM) du critère de sélection et de la calibration du seuil failles (`fthr = 0.20` au lieu de `0.15`).
+2. **`UnitEmbedHead`** : la perte contrastive a bien convergé proprement pendant l'entraînement (`ue : 0.252 → 0.114`, soit `-55 %` sans perturber le tronc), mais le script d'évaluation `evaluate_unit_embed_matching` sur le split test `v3_mini` a retourné `0.0` (bug d'évaluation à corriger sur un vrai jeu multi-polygones avec plaques propres avant de conclure).
+
+### 12.4 Décision
+- **Modèle de référence actuel pour la production et la démo** : **`v2.2-proof/best_fp16.pt`** reste notre meilleur modèle sur vrais scans (`GMNA F1 = 0.904`, `BRGM F1 = 0.662`, `ALL REAL LDTR F1 = 0.767`).
+- **Correction immédiate pour `v2.3b` (à lancer gratuitement sur Kaggle 30 h T4 dès réinitialisation à minuit)** :
+  1. **Échantillonnage stratifié strict par source** : garantir **`50 %` de vrais scans propres (`25 %` BRGM-50k réel + `25 %` GMNA réel)** + **`50 %` Dataset v4 global** dans chaque lot (zéro dilution !).
+  2. **Validation stratifiée** incluant obligatoirement `BRGM-50k / real` (`Manche 050`) + `GMNA / real` + 6 continents Macrostrat.
+  3. Corriger `evaluate_unit_embed_matching` (filtrer sur `has_plate == True`) pour mesurer objectivement `UnitEmbedHead` vs Lab brut.
+
+Fichiers bruts archivés dans [`docs/results_v23/`](results_v23/).
+
