@@ -116,19 +116,56 @@ HEARTBEAT_PID=$!
 ) &
 WATCHDOG_PID=$!
 
-echo "=== [1/3] Installation des dépendances Python/SIG + Kaggle CLI ==="
+echo "=== [1/3] Installation des dépendances Python/SIG ==="
 pip install -q --no-cache-dir \
   segmentation-models-pytorch timm numba rasterio geopandas shapely pyarrow \
-  scikit-image scikit-learn pandas Pillow huggingface_hub scipy kaggle
+  scikit-image scikit-learn pandas Pillow huggingface_hub scipy
 
-python3 -c "import torch, os; print('TORCH:', torch.__version__, 'CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU', 'CPUs:', os.cpu_count())"
+python3 -c "import torch, os; print('TORCH:', torch.__version__, 'CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU', 'CPUs:', os.cpu_count()); assert torch.cuda.is_available(), 'CUDA unavailable on this host!'"
 upload_logs_and_partials || true
 
-echo "=== [2/3] Téléchargement rapide Mini-Dataset v3 + checkpoint v2.1 depuis Kaggle ==="
-export KAGGLE_API_TOKEN="$KAGGLE_KEY"
-kaggle datasets download -d tonywinter/georas2vec-v3-mini -p "$DATA_DIR" --unzip
-kaggle kernels output tonywinter/georas2vec-v21-proof -p "$V21_DIR"
-ls -lh "$DATA_DIR" "$V21_DIR"
+echo "=== [2/3] Téléchargement direct Mini-Dataset v3 + checkpoint v2.1 via Kaggle REST API ==="
+python3 - <<'PY'
+import json, os, shutil, urllib.request
+from pathlib import Path
+
+kkey = os.environ["KAGGLE_KEY"]
+headers = {"Authorization": f"Bearer {kkey}", "User-Agent": "georas2vec/1.0"}
+data_dir = Path("/workspace/georas2vec_v3_mini")
+v21_dir = Path("/workspace/v21_init")
+
+# 1. Liste et téléchargement direct des fichiers de tonywinter/georas2vec-v3-mini
+req = urllib.request.Request("https://www.kaggle.com/api/v1/datasets/list/tonywinter/georas2vec-v3-mini", headers=headers)
+with urllib.request.urlopen(req, timeout=30) as r:
+    files = json.loads(r.read().decode()).get("datasetFiles") or []
+assert files, "No files found in tonywinter/georas2vec-v3-mini"
+for f in files:
+    name = f["name"]
+    url = f"https://www.kaggle.com/api/v1/datasets/download/tonywinter/georas2vec-v3-mini/{name}"
+    dst = data_dir / name
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=180) as r, open(dst, "wb") as out:
+        shutil.copyfileobj(r, out, length=1 << 20)
+    print(f"[KAGGLE-DATA] {name} ({dst.stat().st_size / 1e6:.1f} MB)", flush=True)
+
+# 2. Téléchargement direct de best_fp16.pt (v2.1) depuis le kernel tonywinter/georas2vec-v21-proof
+req2 = urllib.request.Request(
+    "https://www.kaggle.com/api/v1/kernels/output?userName=tonywinter&kernelSlug=georas2vec-v21-proof",
+    headers=headers,
+)
+with urllib.request.urlopen(req2, timeout=30) as r:
+    kfiles = json.loads(r.read().decode()).get("files") or []
+got = False
+for f in kfiles:
+    fn = f.get("fileName") or f.get("name") or ""
+    if fn.endswith("best_fp16.pt") and f.get("url"):
+        dst = v21_dir / "best_fp16.pt"
+        with urllib.request.urlopen(f["url"], timeout=180) as r, open(dst, "wb") as out:
+            shutil.copyfileobj(r, out, length=1 << 20)
+        print(f"[KAGGLE-V21] best_fp16.pt ({dst.stat().st_size / 1e6:.1f} MB)", flush=True)
+        got = True
+        break
+assert got, "best_fp16.pt not found in Kaggle kernel output!"
+PY
 upload_logs_and_partials || true
 
 echo "=== [3/3] Fine-tuning GeoRas2Vec v2.2 (2500 pas, real_fault_boost=2.5, pos_weight=12.0, calibration val) ==="

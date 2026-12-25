@@ -11,11 +11,11 @@ import sys
 import urllib.request
 
 GPU_CANDIDATES_FAST = [
-    ("NVIDIA GeForce RTX 4090", "COMMUNITY", 0.34),
-    ("NVIDIA GeForce RTX 3090", "COMMUNITY", 0.22),
     ("NVIDIA RTX A5000", "SECURE", 0.27),
     ("NVIDIA RTX 4000 Ada Generation", "SECURE", 0.28),
+    ("NVIDIA RTX A4500", "SECURE", 0.25),
     ("NVIDIA A40", "COMMUNITY", 0.35),
+    ("NVIDIA GeForce RTX 3090", "COMMUNITY", 0.22),
 ]
 
 GPU_CANDIDATES_CHEAP = [
