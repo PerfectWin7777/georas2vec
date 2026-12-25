@@ -199,11 +199,63 @@ def make_v3_record(tid, source, continent, kind, split, crs, tile_dict):
     }
 
 
+IMG_STRUCT_TYPE = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
+V3_ARROW_SCHEMA = pa.schema([
+    ("id", pa.string()),
+    ("source", pa.string()),
+    ("continent", pa.string()),
+    ("kind", pa.string()),
+    ("split", pa.string()),
+    ("regime", pa.string()),
+    ("has_fault_gt", pa.bool_()),
+    ("image", IMG_STRUCT_TYPE),
+    ("instances", IMG_STRUCT_TYPE),
+    ("faults", IMG_STRUCT_TYPE),
+    ("plate", IMG_STRUCT_TYPE),
+    ("ink", IMG_STRUCT_TYPE),
+    ("n_instances", pa.int64()),
+    ("land_fraction", pa.float64()),
+    ("fault_pixels", pa.int64()),
+    ("px_size_m", pa.float64()),
+    ("crs", pa.string()),
+    ("bounds", pa.list_(pa.float64())),
+    ("units", pa.string()),
+    ("render", pa.string()),
+    ("texts", pa.string()),
+])
+
+
+def _norm_img_cell(v):
+    if v is None:
+        return None
+    if isinstance(v, dict):
+        b = v.get("bytes")
+        return {"bytes": bytes(b), "path": str(v.get("path", ""))} if b is not None else None
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return {"bytes": bytes(v), "path": ""}
+    return None
+
+
 def write_v3_shard(records, out_parquet):
-    os.makedirs(os.path.dirname(out_parquet), exist_ok=True)
-    df = pd.DataFrame(records)
+    os.makedirs(os.path.dirname(out_parquet) or ".", exist_ok=True)
+    cols = {}
+    for field in V3_ARROW_SCHEMA:
+        name = field.name
+        if name in ("image", "instances", "faults", "plate", "ink"):
+            cols[name] = [_norm_img_cell(r.get(name)) for r in records]
+        elif name == "bounds":
+            cols[name] = [[float(x) for x in (r.get(name) or [0.0, 0.0, 0.0, 0.0])] for r in records]
+        elif name == "has_fault_gt":
+            cols[name] = [bool(r.get(name, True)) for r in records]
+        elif name in ("n_instances", "fault_pixels"):
+            cols[name] = [int(r.get(name, 0) or 0) for r in records]
+        elif name in ("land_fraction", "px_size_m"):
+            cols[name] = [float(r.get(name, 0.0) or 0.0) for r in records]
+        else:
+            cols[name] = [str(r.get(name, "") if r.get(name) is not None else "") for r in records]
+    tbl = pa.Table.from_pydict(cols, schema=V3_ARROW_SCHEMA)
     tmp = str(out_parquet) + ".tmp"
-    df.to_parquet(tmp, index=False, compression="zstd")
+    pq.write_table(tbl, tmp, compression="zstd")
     os.replace(tmp, out_parquet)
     return out_parquet
 
