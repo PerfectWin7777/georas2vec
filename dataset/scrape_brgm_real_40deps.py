@@ -27,6 +27,8 @@ sys.path[:0] = [str(ROOT / "dataset"), str(ROOT / "training"), str(ROOT / "geora
 import build_v3 as B3
 import build_v3_mini as BM
 
+BM.BRGM_ZIP_URL = "https://files.opendatarchives.fr/data.cquest.org/brgm/bd_charm_50/2019/GEO050K_HARM_{dep}.zip"
+
 NEW_BRGM_40_DEPS = [
     # Alpes / Jura / Vosges (plis, chevauchements, failles denses)
     "038", "074", "005", "004", "006", "001", "025", "039", "068", "070",
