@@ -4,14 +4,43 @@ Les cartes géologiques détaillées (ex. BRGM 1/50 000) impriment la géologie 
 routes, chemins, haies et limites de parcelles, bâtiments, toponymes, points cotés, quadrillage. Ces traits ne sont
 NI des limites d'unités NI des failles : les étiquettes de la tuile ne changent pas, le réseau apprend à les ignorer.
 """
-import random, math
+import glob
+import math
+import os
+import random
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy import ndimage as ndi
 
-FONTS = ["/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf", "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
-         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+_CANDIDATE_FONTS = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+]
+try:
+    import matplotlib as _mpl
+
+    _CANDIDATE_FONTS.extend(sorted(glob.glob(os.path.join(_mpl.get_data_path(), "fonts", "ttf", "DejaVu*.ttf"))))
+except Exception:
+    pass
+
+FONTS = [p for p in dict.fromkeys(_CANDIDATE_FONTS) if os.path.exists(p)]
+
+
+def _load_font(rng, size):
+    if FONTS:
+        try:
+            return ImageFont.truetype(rng.choice(FONTS), int(size))
+        except OSError:
+            pass
+    try:
+        return ImageFont.load_default(size=int(size))
+    except TypeError:
+        return ImageFont.load_default()
+
+
 SYL = ["la", "le", "mon", "bois", "ville", "ham", "eau", "ferme", "fos", "ter", "nie", "rie", "mes", "nil", "court", "val",
        "bray", "pont", "mou", "lin", "sain", "vin", "char", "les", "bar", "on", "ière", "ot", "aux", "mont"]
 
@@ -80,7 +109,7 @@ def topo_overlay(rgb, rng=None, strength=None):
             d.polygon([(x, y), (x + bw, y), (x + bw, y + bh), (x, y + bh)], fill=(20, 20, 20, int(230 * s)))
     # toponymes, points cotés, numéros de routes
     for _ in range(rng.randint(0, 14)):
-        f = ImageFont.truetype(rng.choice(FONTS), rng.randint(11, 28)); x, y = rng.uniform(-20, w), rng.uniform(0, h)
+        f = _load_font(rng, rng.randint(11, 28)); x, y = rng.uniform(-20, w), rng.uniform(0, h)
         k = rng.random()
         if k < 0.6:
             txt, col = _name(rng), (25, 25, 25, int(240 * s))
