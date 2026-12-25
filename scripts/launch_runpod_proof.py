@@ -43,7 +43,7 @@ mutation($input: PodFindAndDeployOnDemandInput!) {
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["selftest", "v22"], default="selftest")
+    ap.add_argument("--mode", choices=["selftest", "v22", "darpa"], default="selftest")
     ap.add_argument("--branch", default="dev")
     ap.add_argument("--max-sec", type=int, default=3600)
     args = ap.parse_args()
@@ -52,8 +52,18 @@ def main():
     if not rp_key:
         raise SystemExit("RUNPOD_API_KEY must be set in environment to launch the pod.")
 
-    script_rel = "scripts/runpod_selftest.sh" if args.mode == "selftest" else "scripts/runpod_v22.sh"
-    pod_name = "georas2vec-selftest-3m" if args.mode == "selftest" else "georas2vec-v22-train"
+    script_map = {
+        "selftest": "scripts/runpod_selftest.sh",
+        "v22": "scripts/runpod_v22.sh",
+        "darpa": "scripts/runpod_darpa_bench.sh",
+    }
+    name_map = {
+        "selftest": "georas2vec-selftest-3m",
+        "v22": "georas2vec-v22-train",
+        "darpa": "georas2vec-darpa-bench",
+    }
+    script_rel = script_map[args.mode]
+    pod_name = name_map[args.mode]
     candidates = GPU_CANDIDATES_CHEAP if args.mode == "selftest" else GPU_CANDIDATES_FAST
 
     docker_args = (
