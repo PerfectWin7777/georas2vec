@@ -102,11 +102,23 @@ def _gen_macrostrat_train_only(n_target: int, workers: int, seed: int = 4242):
 
 def _gen_usgs_train_only(n_target: int, raw_dir: Path, workers: int, seed_base: int = 70000):
     """Génère `n_target` tuiles USGS (CA, NV, CO, AZ, UT, ID) STRICTEMENT sur `split == 'train'`."""
+    import urllib.request
     t0 = time.time()
     states = ["CA", "NV", "CO", "AZ", "UT", "ID"]
     per_st = max(1, (n_target + len(states) - 1) // len(states))
     recs = []
     failed_states = []
+    # Si aucun zip USGS n'est en cache, sonde rapide (10s) pour éviter 6x12 min d'attente en cas de 502 USGS
+    if not any((Path(raw_dir) / f"USGS_{st}.zip").exists() for st in states):
+        try:
+            req = urllib.request.Request(BM.USGS_ZIP_URL.format(st="CA"), method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                if r.status >= 500:
+                    raise RuntimeError(f"HTTP {r.status}")
+        except Exception as e:
+            print(f"  [USGS FAST-SKIP] mrdata.usgs.gov indisponible ({e}) et aucun zip en cache.", flush=True)
+            return [], time.time() - t0, [("ALL", str(e))]
+
     for si, st in enumerate(states):
         need = min(per_st, n_target - len(recs))
         if need <= 0:
