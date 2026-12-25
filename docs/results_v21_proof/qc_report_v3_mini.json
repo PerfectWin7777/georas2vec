@@ -1,0 +1,41 @@
+{
+  "shards": 8,
+  "total_tiles": 3398,
+  "splits": {
+    "train": 2696,
+    "test": 367,
+    "validation": 335
+  },
+  "sources": {
+    "BRGM-50k-synth": 1000,
+    "BRGM-50k": 624,
+    "GMNA": 280,
+    "USGS-NV": 250,
+    "USGS-CA": 200,
+    "USGS-CO": 200,
+    "USGS-AZ": 200,
+    "USGS-ID": 200,
+    "USGS-UT": 200,
+    "GA-Australia": 104,
+    "UNESCO-Ethiopia": 70,
+    "GEO-LiM": 70
+  },
+  "regimes": {
+    "topo": 709,
+    "standard": 643,
+    "real_brgm50k": 624,
+    "real_gmna": 280,
+    "hard_color": 271,
+    "hf_v2_anchor": 244,
+    "no_contacts": 224,
+    "hard_pattern": 223,
+    "physical_deg": 180
+  },
+  "has_fault_gt_pct": 95.9,
+  "dup_ids": 0,
+  "train_test_overlap": 0,
+  "total_mb": 1654.98,
+  "est_gb_4k": 1.9,
+  "est_gb_33k_x5": 15.7,
+  "est_gb_66k_x10": 31.39
+}

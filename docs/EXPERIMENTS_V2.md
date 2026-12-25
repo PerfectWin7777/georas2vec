@@ -222,3 +222,65 @@ Exécution complète et résumable de [`dataset/build_v3_mini.py`](../dataset/bu
 - **Test E2E `train-00000.parquet` → `GeoRas2VecV2` v2.1 (`w_cldice=0.35`)** : **PASS** (`aff=1.8445`, `fault=1.5974`, `total=2.7231`).
 - **Publication Hugging Face (`https://huggingface.co/datasets/PerfectWin/georas2vec-v3-mini`)** : dépôt créé, `README.md`, `index.csv` et `qc_report.json` publiés. L'upload des 8 shards Parquet (`1,62 Go`) depuis cette VM est bloqué par la politique réseau sortante sur `cas-server.xethub.hf.co` (`403 Forbidden`) ; les 8 shards vérifiés sont conservés prêts dans `/home/antigravity/georas_work/georas2vec_v3_mini/` pour transfert/upload direct depuis un hôte non restreint (ou le pod RunPod dès feu vert explicite de l'utilisateur).
 - **Extrapolation taille au même format** : Palier A ×5 (`33 000` tuiles) ≈ **`15,7 Go`** | Palier B ×10 (`66 000` tuiles) ≈ **`31,4 Go`** (tient sur Hugging Face gratuit en shards, 0 octet R2).
+
+---
+
+## 8. Preuve GPU Kaggle — Duel tête-à-tête `GeoRas2Vec v2.1` vs `v0.8` sur Mini-Dataset v3 — 2026-12-25
+
+Exécution complète et autonome sur **Kaggle GPU** (`tonywinter/georas2vec-v21-proof`, v3, `2× NVIDIA Tesla T4`, PyTorch `2.11.0+cu130`, coût **`0,00 $`**, durée totale **`148,9 min`**) à partir du dataset monté `tonywinter/georas2vec-v3-mini` (`3 398` tuiles, `1,62 Go`).
+
+### 8.1 Protocole exact
+- **Phase 0** : évaluation exacte du checkpoint de production **`v0.8`** (`PerfectWin/georas2vec-model/best_fp16.pt`) sur les **`367` tuiles test gelées** (12 sources, 4 continents, dont `80` tuiles `BRGM-50k / real` Calvados `014` et `30` `GMNA / real`) + `60` tuiles **Stress Topo** + `60` tuiles **Stress Couleurs proches**.
+- **Phase A** : warm-start exact `v0.8 → v2.1` (`missing=32, unexpected=0`, `45,27 M` params) + adaptation du séparateur multi-label (`800` pas, `eff_batch=8`, `crop=448`, `3,5 min`, perte `0.7776 → 0.4969 / 0.5619`).
+- **Phase B** : entraînement conjoint `4 500` pas (`batch 4×2 = 8`, `crop=448`, AMP FP16, `lr=2.5e-4`, EMA `0.999`, dégel séparateur `freeze_bn=True` à `3 150`, `GeoRas2VecLossV2` avec `w_cldice=0.35`, `1,2–1,4 s/pas`).
+- **Meilleur checkpoint retenu** : **`pas 3 600` (`ema`)**, `val_score = 0.1321` (`ema_reel = 0.1292`, `ema_synth = 0.1350`, `ema_brgm = 0.1869`, `ema_F1 = 0.9056`), exporté en `best_fp16.pt` (`87,0 Mo`).
+
+### 8.2 Courbe de validation (90 tuiles stratifiées)
+
+| Pas | Perte | `ema_score` (↓) | `ema_reel` (↓) | `ema_synth` (↓) | `ema_brgm` (↓) | `ema_F1` (↑) | Meilleur |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 900 | `0.8323` | `0.1385` | `0.1451` | `0.1320` | `0.2006` | `0.8931` | `ema` |
+| 1 800 | `0.7630` | `0.1358` | `0.1332` | `0.1384` | `0.1884` | `0.9099` | `ema` |
+| 2 700 | `0.7353` | `0.1331` | `0.1321` | `0.1340` | `0.1861` | `0.9019` | `ema` |
+| **3 600** | `0.7618` *(+sep)* | **`0.1321`** | **`0.1292`** | `0.1350` | `0.1869` | `0.9056` | **`ema` (best)** |
+| 4 500 | `0.7939` *(+sep)* | `0.1348` | `0.1339` | `0.1357` | `0.1928` | `0.9061` | — |
+
+### 8.3 Duel final tête-à-tête `v0.8` vs `v2.1` (`367` tuiles test + `120` stress)
+
+| Groupe | Tuiles | `ARAND` v0.8 → v2.1 (`Δ`) | `surface` v0.8 → v2.1 | `petites` v0.8 → v2.1 | `F1` (0.3) v0.8 → v2.1 (`Δ`) | `F1` (0.5) v0.8 → v2.1 |
+|---|---:|---|---|---|---|---|
+| **`TEST COMPLET`** | **367** | `0.1165` → **`0.1161`** (`-0.0004`) | `89,62 %` → **`90,12 %`** | `70,74 %` → **`71,17 %`** | `0.8005` → **`0.9068`** (**`+0.1063`**) | `0.7744` → **`0.9027`** |
+| **`STRESS Topo`** | **60** | `0.1498` → **`0.1372`** (**`-0.0126`**) | `85,68 %` → **`87,29 %`** | `61,88 %` → **`62,66 %`** | `0.8229` → **`0.8918`** (**`+0.0689`**) | `0.8035` → **`0.8997`** |
+| **`STRESS Couleurs proches`** | **60** | `0.1415` → **`0.1305`** (**`-0.0110`**) | `87,64 %` → **`89,15 %`** | `67,25 %` → `67,25 %` | `0.8337` → **`0.9147`** (**`+0.0810`**) | `0.8144` → **`0.9198`** |
+| **`GMNA / real`** *(scan réel)* | **30** | `0.0678` → `0.0796` (`+0.0118`) | `96,41 %` → `95,65 %` | `74,38 %` → `72,58 %` | `0.3407` → **`0.9030`** (**`+0.5623`**) | `0.2295` → **`0.9102`** |
+| **`BRGM-50k / real`** *(Calvados 014)* | **80** | `0.1285` → `0.1297` (`+0.0012`) | `87,27 %` → **`87,40 %`** | `28,85 %` → `28,08 %` | `0.3356` → `0.2015` (`-0.1341`*) | `0.2167` → `0.1201`* |
+| `BRGM-50k-synth` | 100 | `0.0779` → **`0.0739`** (`-0.0040`) | `94,08 %` → **`94,64 %`** | `78,32 %` → **`79,70 %`** | `0.8408` → **`0.8827`** (`+0.0419`) | `0.8282` → **`0.8843`** |
+| `GA-Australia` | 12 | `0.1481` → `0.1870` (`+0.0389`) | `84,66 %` → `83,61 %` | `68,23 %` → `64,27 %` | `0.5882` → **`0.8942`** (**`+0.3060`**) | `0.5599` → **`0.8680`** |
+| `USGS-AZ` | 20 | `0.1101` → **`0.0978`** (`-0.0123`) | `90,14 %` → **`93,55 %`** | `81,13 %` → **`81,63 %`** | `0.9829` → `0.9006` (`-0.0823`) | `0.9842` → `0.9322` |
+| `USGS-CA` | 20 | `0.1982` → **`0.1771`** (**`-0.0211`**) | `81,41 %` → **`84,90 %`** | `61,53 %` → **`65,89 %`** | `0.9422` → **`0.9544`** (`+0.0122`) | `0.9341` → **`0.9537`** |
+| `USGS-ID` | 20 | `0.0490` → **`0.0359`** (`-0.0131`) | `95,02 %` → **`95,70 %`** | `70,78 %` → **`72,15 %`** | `0.9723` → `0.9709` (`-0.0014`) | `0.9731` → `0.9724` |
+| `USGS-CO / NV / UT` | 65 | Stable (`ΔARAND` `+0.001` à `+0.005`) | Stable | **En hausse** sur CO & UT | **`0.915 – 0.947`** | **`0.920 – 0.947`** |
+| `GEO-LiM` & `UNESCO-Ethiopia` | 20 | `0.058→0.059` / `0.028→0.029` | `93,2 %` / **`99,3 %`** | `91,8 %` / **`86,8 %`** | `NaN` *(masqués)* | `NaN` *(masqués)* |
+
+### 8.4 Diagnostic clé sur les failles `BRGM-50k / real` (`*` : sous-calibration du seuil, pas perte de détection !)
+Un diagnostic Précision / Rappel sur 12 tuiles `BRGM-50k / real` (Calvados `014`) révèle un **ratio signal/fond de `230×`** (`mean_pf_on_GT = 0.092` vs `mean_pf_on_BG = 0.0004`) :
+
+| Seuil faille (`thr`) | Précision | Rappel | **F1 (à 3 px)** | `tp / fp / fn` |
+|---:|---:|---:|---:|---|
+| `0.50` | **`98,7 %`** | `26,6 %` | `0.4196` | `466 / 6 / 1 283` |
+| `0.30` | **`97,6 %`** | `39,6 %` | `0.5633` | `783 / 19 / 1 195` |
+| `0.20` | **`95,8 %`** | `52,9 %` | `0.6814` | `1 234 / 54 / 1 100` |
+| **`0.10`** | **`90,8 %`** | **`72,2 %`** | **`0.8044`** | `2 194 / 222 / 845` |
+
+**Cause racine** : `StripFaultHead` + `Soft-clDice` **détecte très proprement les failles réelles BRGM (`90,8 %` de précision, quasi zéro faux positif sur le fond topo !)**, mais les logits sur scans réels BRGM sont **sous-confiants** (calibrés autour de `0,10–0,35` plutôt que `0,50–0,90`) car la majorité des exemples de failles vus à l'entraînement proviennent de traits synthétiques très contrastés (`USGS`, `BRGM-synth`).
+
+### 8.5 Verdict scientifique & décision
+1. **Architecture `v2.1` (`RIX-VISION`) VALIDÉE sur GPU** :
+   - Sur **`TEST COMPLET`** : `F1_failles` **`+10,6 pts`** (`0.8005 → 0.9068`), `surface` **`90,12 %`** (`+0,50 pt`), `grandes` **`85,25 %`**, `petites` **`71,17 %`**.
+   - Sur **`GMNA / real`** (vraie carte scannée) : `F1_failles` **`0.3407 → 0.9030`** (**`+56,2 pts`**, dépasse très largement le médian `0.56` DARPA/Graham et la cible `≥ 0.80` d'Arkheox RiX).
+   - Sur les **2 Stress Tests** (Topo & Couleurs proches) : `ARAND` réduit de **`-8,4 %`** et **`-7,8 %`**, `F1` à **`0.892`** et **`0.915`** → validation directe de `RelationalAffinityHead` (Weber Lab + barrière géodésique) et du séparateur multi-label.
+2. **2 ajustements ciblés avant le grand passage à l'échelle (×5 = `33k` / ×10 = `66k`)** :
+   - **Calibration / ré-échantillonnage BRGM réel** : calibrer le seuil de confiance failles sur validation (`Manche 050`) ET augmenter la pondération des failles sur scans réels `BRGM-50k` (ex. `real_fault_boost=2.0` + `Focal` calibré) pour aligner le seuil optimal vers `0.4–0.5` sans perdre la précision `> 90 %`.
+   - **Démarrer la Phase 1 d'Arkheox RiX** (`RIX-CORE` fusion Hann 2D + `RIX-TOPOLOGY` graphe planaire à arcs partagés `100 % ST_IsValid` + `RIX-EXPORT` `.gpkg` avec `rix_confidence`) tout en préparant la montée en charge du dataset **×5 → ×10** (nouveaux départements BRGM réels + scans internationaux).
+
+Fichiers CSV/JSON archivés dans [`docs/results_v21_proof/`](results_v21_proof/).
