@@ -1,13 +1,18 @@
 {
-  "total_tiles": 43040,
+  "total_tiles": 54270,
+  "real_tiles": 17148,
+  "real_fraction_pct": 31.6,
+  "brgm40_added_tiles": 11230,
+  "brgm40_skipped_dup": 0,
+  "brgm40_skipped_forbidden": 0,
   "splits": {
-    "train": 39410,
-    "validation": 1778,
-    "test": 1852
+    "train": 50640,
+    "test": 1852,
+    "validation": 1778
   },
   "continents": {
+    "Europe": 21753,
     "North America": 12492,
-    "Europe": 10523,
     "Oceania": 7814,
     "NorthAmerica": 5069,
     "Africa": 3941,
@@ -15,6 +20,7 @@
     "Asia": 1303
   },
   "regimes": {
+    "real_brgm50k": 11854,
     "hf_v1_orig": 6600,
     "topo_dense": 2428,
     "topo_medium": 2373,
@@ -36,7 +42,6 @@
     "combo_close_topo": 979,
     "topo": 709,
     "standard": 643,
-    "real_brgm50k": 624,
     "real_gmna": 280,
     "hard_color": 271,
     "hf_v2_anchor": 244,
@@ -46,9 +51,10 @@
   },
   "kinds": {
     "synthetic": 37122,
-    "real": 5918
+    "real": 17148
   },
   "sources_top20": {
+    "BRGM-50k": 12846,
     "GMNA": 5862,
     "GA-Australia": 4164,
     "GEO-LiM": 3290,
@@ -57,7 +63,6 @@
     "USGS-California": 1820,
     "Macrostrat-OC-Australia-East": 1750,
     "Macrostrat-NA-Alaska": 1688,
-    "BRGM-50k": 1616,
     "USGS-Nevada": 1560,
     "Macrostrat-NA-Canada-West": 1469,
     "Macrostrat-OC-Australia-WA": 1227,
@@ -69,5 +74,6 @@
     "USGS-NV": 650,
     "Macrostrat-Asia-Oman-Iran": 595,
     "USGS-AZ": 520
-  }
+  },
+  "elapsed_min": 1.8
 }

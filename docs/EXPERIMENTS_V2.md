@@ -475,9 +475,10 @@ Fichiers bruts archivés dans [`docs/results_v23/`](results_v23/).
 | **`v2.1-proof`** | Kaggle `1× NVIDIA Tesla T4` (16 Go) | `v3_mini` (`3 398` tuiles) | `800 sep + 4 500` (`8`) | **`2,48 h`** (`148,9 min`) | `0,00 $` (quota Kaggle) | Validé (`GMNA F1 0.903`), archivé (`archive/georas2vec-v2.1`) |
 | **`v2.2-proof`** | RunPod `1× NVIDIA RTX A5000` (24 Go) | `v3_mini` (`3 398` tuiles) | `2 500` (`8`, warm-start `v2.1`) | **`0,56 h`** (`33,5 min`) | **`0,16 $`** | **MEILLEUR MODÈLE ACTUEL** (`BRGM 0.662`, `GMNA 0.904`, `LDTR real 0.767`) |
 | **Benchmark DARPA / LDTR** | RunPod `1× NVIDIA L4` (24 Go) | `367` tuiles test gelé (`110` réels) | Inférence seule (`v0.8` + `v2.2`) | **`0,23 h`** (`~14 min`) | **`0,10 $`** | Archivé Section 10 (`eval/benchmark_darpa_usgs.py`) |
-| **Dataset Global v4** | Lightning AI `cpu-4` (4 vCPU, 364 Go) | Macrostrat 6 continents + HF v1 + `v3_mini` | Génération `43 040` tuiles | **`0,63 h`** (`~38 min`) | **`0,00 $`** | Validé (`PerfectWin/georas2vec-v4`, 44 shards Parquet Zstd) |
-| `v2.3` *(essai 1 — dilué)* | RunPod `1× NVIDIA RTX A5000` (24 Go) | `v4` (`43 040` tuiles, non stratifié) | `6 000` (`8`, warm-start `v2.2`) | **`1,22 h`** (`73,1 min`) | **`0,37 $`** | **REJETÉ / À REMPLACER** (régression réels par dilution `86 %` synthétique) |
-| **`v2.3b` *(prévu ce soir)*** | Kaggle `1× NVIDIA Tesla T4` (16 Go) | `v4` (`50 %` réels propres / `50 %` v4) | `6 000` (`8`, warm-start `v2.2`) | **`~2,5–3,0 h`** *(estimé)* | **`0,00 $`** (quota Kaggle) | Remplacera `v2.3` sur HF **uniquement** s'il bat `v2.2` sur vrais scans |
+| **Dataset Global v4 (v4.0 initial)** | Lightning AI `cpu-4` (4 vCPU, 364 Go) | Macrostrat 6 continents + HF v1 + `v3_mini` | Génération `43 040` tuiles (`13,8 %` réels) | **`0,63 h`** (`~38 min`) | **`0,00 $`** | Remplacé par v4.1 ci-dessous (`PerfectWin/georas2vec-v4`) |
+| **Aspiration 40 dépts BRGM réels + fusion v4.1** | Lightning AI `cpu-4` (4 vCPU, 364 Go) | 40 nouveaux dépts BD Charm-50 + WMS `SCAN_D_GEOL50` | **`+11 230` vrais scans** → **`54 270` tuiles (`31,6 %` réels)** | **`2,25 h`** (`133 min` + `1,8 min` fusion) | **`0,00 $`** | **DATASET FINAL v4 ACTIF** (`PerfectWin/georas2vec-v4`, 56 shards, 0 doublon, 0 fuite) |
+| `v2.3` *(essai 1 — dilué)* | RunPod `1× NVIDIA RTX A5000` (24 Go) | `v4.0` (`43 040` tuiles, non stratifié) | `6 000` (`8`, warm-start `v2.2`) | **`1,22 h`** (`73,1 min`) | **`0,37 $`** | **REJETÉ / À SUPPRIMER** (régression réels par dilution `86 %` synthétique) |
+| **`v2.3b` *(prévu ce soir)*** | Kaggle `1× NVIDIA Tesla T4` (16 Go) | **`v4.1` (`54 270` tuiles, `31,6 %` réels)**, `50 %` réels / `50 %` v4 | `6 000` (`8`, warm-start `v2.2`, `--no-unit-embed`) | **`~2,5–3,0 h`** *(estimé)* | **`0,00 $`** (quota Kaggle) | Remplacera et supprimera `v2.3` sur HF **uniquement** s'il bat `v2.2` sur vrais scans |
 
 ---
 
@@ -497,6 +498,30 @@ Fichiers bruts archivés dans [`docs/results_v23/`](results_v23/).
 | **`raw_ink_masked_median`** *(médiane CIE-Lab du scan original sur les 60 % pixels les moins encrés selon `SeparatorV2`)* | **`93,2 %`** *(+7,6 pts vs mean, +14,0 pts vs UnitEmbed)* | **`97,0 %`** *(+15,7 pts vs mean, +24,9 pts vs UnitEmbed)* | **`0`** |
 
 - **Explication scientifique** : le séparateur `SeparatorV2` détecte déjà au pixel près l'encre noire (textes, courbes de niveau, routes, contacts, failles, hachures). En utilisant ses canaux d'encre comme **masque chirurgical** pour rejeter les 40 % de pixels les plus encrés et en prenant la **médiane CIE-Lab directement sur les pixels originaux propres** du polygone, on élimine 100 % de la contamination topo/texte tout en préservant **100 % de la précision chromatique originale** (sans le léger lissage d'une tête CNN apprise) — **zéro paramètre supplémentaire, zéro ré-entraînement**.
+
+---
+
+## 14. Mise à niveau du Dataset Global v4 par 40 nouveaux départements de VRAIS scans BRGM 1:50 000 (`54 270` tuiles, `31,6 %` réels, `×8,22` vs v1) — 25 décembre 2026
+
+- **Motivation** : suite au diagnostic de la Section 12 (dilution des vrais scans à `13,8 %` dans v4.0), enrichir massivement le split d'entraînement en **vrais scans papier géologiques recalés au pixel près** tout en conservant une séparation géographique stricte avec la validation (`050 Manche`) et le test gelé (`014 Calvados`).
+- **Source officielle ouverte** : miroir OpenDataArchives de la BD Charm-50 du BRGM (`GEO050K_HARM_{dep}.zip`, Licence Ouverte v2.0) apparié au flux WMS public `SCAN_D_GEOL50` (vrais scans papier 1:50 000) avec recalage par corrélation de phase (`min_align = 0.52`, alignements observés `0.85–1.00`).
+- **Couverture géographique ajoutée (`40/40` départements, strictement disjoints des 10 départements existants)** :
+  - Alpes / Jura / Vosges : `038, 074, 005, 004, 006, 001, 025, 039, 068, 070`
+  - Pyrénées / Languedoc / Provence : `064, 065, 066, 031, 011, 030, 013, 083, 084, 026`
+  - Massif Central : `007, 012, 015, 019, 023, 042, 043, 046, 048, 081`
+  - Massif Armoricain / Poitou / Limousin / Bourgogne : `022, 035, 044, 056, 085, 079, 087, 003, 016, 071`
+- **Exécution & fusion sécurisée (`0,00 $`)** :
+  - Aspiration via [`dataset/scrape_brgm_real_40deps.py`](../dataset/scrape_brgm_real_40deps.py) (job Lightning AI CPU `brgm-real-40deps-3`, `40/40` départements OK, `12` shards).
+  - Fusion dans `PerfectWin/georas2vec-v4` via [`dataset/merge_brgm_into_v4.py`](../dataset/merge_brgm_into_v4.py) (job Lightning AI CPU `merge-brgm40-into-v4`, **`1,8 min`**, **`0,00 $`**) :
+    - **`+11 230` nouveaux vrais scans BRGM** ajoutés (`data/train-00040.parquet` à `data/train-00051.parquet`).
+    - **`0` doublon** (`brgm40_skipped_dup = 0`), **`0` fuite** (`brgm40_skipped_forbidden = 0`).
+    - Dépôt temporaire `PerfectWin/georas2vec-real-brgm` supprimé proprement après vérification de l'intégrité des 12 nouveaux shards + `index.csv` + `qc_report_v4.json`.
+- **État final vérifié de `PerfectWin/georas2vec-v4` (`docs/results_v4_dataset/qc_report_v4.json`)** :
+  - **Total** : **`54 270` tuiles uniques** (**`×8,22`** vs v1, **`×15,97`** vs `v3_mini`).
+  - **Vrais scans papier** : **`17 148` tuiles (`31,6 %` du dataset)** vs `37 122` synthétiques (`68,4 %`).
+  - **Splits** : `train = 50 640` | `validation = 1 778` | `test = 1 852` (banc de test gelé `v3_mini` de 367 tuiles strictement intact).
+  - **Top sources** : `BRGM-50k` (`12 846` vrais scans, 50 départements), `GMNA` (`5 862`), `GA-Australia` (`4 164`), `GEO-LiM` (`3 290`), `BRGM-50k-synth` (`2 600`), `UNESCO-Ethiopia` (`1 990`), `USGS` + `Macrostrat` 6 continents.
+
 
 
 
