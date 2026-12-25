@@ -395,5 +395,37 @@ Fichiers CSV/JSON archivés dans [`docs/results_v22_proof/`](results_v22_proof/)
 
 Fichiers bruts archivés dans [`docs/results_benchmark_darpa/`](results_benchmark_darpa/) et sur Hugging Face (`PerfectWin/georas2vec-model/darpa-benchmark/`).
 
+---
 
+## 11. Dataset Global v4 (43 040 tuiles, 6 continents, 10 régimes difficiles) & Architecture v2.3 (`UnitEmbedHead` + `.gpkg` épuré) — 25 décembre 2026
 
+### 11.1 Construction & Contrôle Qualité du Dataset Global v4 (`PerfectWin/georas2vec-v4`)
+- **Objectif** : passer à l'échelle multi-continents et multi-dégradations pour rendre le modèle robuste aux cartes scannées du monde entier (vieux papier jauni/taché, plis, fond topo dense avec routes/villes/courbes, hillshade, couleurs proches, mauvais scan JPEG/flou), tout en **préservant intact** le banc de test gelé `v3_mini` (`367` tuiles dont `110` vrais scans BRGM Calvados `014` + GMNA) et sans aucune fuite spatiale ni doublon.
+- **Infrastructure & coût** : généré sur **Lightning AI CPU (`cpu-4`, 364 Go disque)** via [`dataset/build_v4_global.py`](../dataset/build_v4_global.py) et [`scripts/lightning_build_v4.sh`](../scripts/lightning_build_v4.sh) (job `v4-global-build-5`, ~38 min, **coût : `0,00 $`**, extinction automatique).
+- **Hébergement** : **`PerfectWin/georas2vec-v4`** (Hugging Face Datasets privé, **44 shards Parquet Zstd**, `index.csv`, `qc_report_v4.json`, `v4_visual_check.png`).
+- **Bilan quantitatif exact (`qc_report_v4.json`)** :
+  - **Total** : **`43 040` tuiles uniques** (**`×6,52`** par rapport au dataset v1 de 6 600 tuiles, **`×12,67`** par rapport au mini-dataset v3 de 3 398 tuiles, **0 doublon** vérifié par `seen_ids`).
+  - **Splits spatiaux stricts (zéro fuite)** : `train = 39 410` (`91,6 %`), `validation = 1 778` (`4,1 %`), `test = 1 852` (`4,3 %`).
+  - **Vrais scans vs Synthétique** : `real = 5 918` (`13,8 %`, GMNA + BRGM 1:50k + variantes dégradées sur le train uniquement) | `synthetic = 37 122` (`86,2 %`).
+  - **Couverture des 6 continents** :
+    - Amérique du Nord : `17 561` (`12 492` + `5 069` Macrostrat Canada/Mexique/Alaska/Appalaches)
+    - Europe : `10 523` (BRGM 1:50k + Macrostrat Alpes/Ibérie/Norvège/UK/Italie/Allemagne/Grèce)
+    - Océanie : `7 814` (GA-Australia + Macrostrat Australie WA/Est/Centre + Nouvelle-Zélande)
+    - Afrique : `3 941` (UNESCO-Ethiopia + Macrostrat Afrique du Sud/Maroc/Algérie/Éthiopie/Cameroun/Madagascar/Namibie/Rift/Égypte/Zambie/Afrique de l'Ouest)
+    - Amérique du Sud : `1 898` (Macrostrat Colombie/Pérou/Chili/Brésil/Bolivie/Patagonie)
+    - Asie : `1 303` (Macrostrat Japon/Oman-Iran/Himalaya/Turquie/Indonésie/Arabie/Inde/Chine)
+  - **Équilibre des 10 régimes de difficulté** : `topo_dense` (`4 414`), `aged_dirty` (`3 724`), `close_colors` (`3 674`), `hillshade` (`3 420`), `bad_scan` (`3 415`), `paper_fold` (`3 395`), `combo_topo_aged` (`3 311`), `combo_close_topo` (`3 012`), `topo_medium` (`2 373`), `clean` (`2 304`), plus les tuiles originales `hf_v1_orig` (`6 600`) et `v3_mini`.
+- **Contrôle visuel direct** : planche 16 tuiles [`docs/results_v4_dataset/v4_z8z9_visual_check.png`](results_v4_dataset/v4_z8z9_visual_check.png) inspectée visuellement — palettes papier réalistes vérifiées, failles pleines/pointillées nettes, plis, ombrages, fonds topo et pièges couleurs proches conformes aux attentes.
+
+### 11.2 Architecture `v2.3` (`UnitEmbedHead` contrastive) & Export GeoPackage épuré
+1. **Tête contrastive [`UnitEmbedHead`](../georas2vec/modules_v2.py)** (`+16 208` paramètres seulement, soit `+0,036 %` de surcoût, `detach_trunk=True`) :
+   - Produit un descripteur par pixel L2-normalisé `E(y, x) ∈ S^{15}` combinant les caractéristiques décodeur + la plaque couleur nettoyée Lab + le Lab brut.
+   - Entraînée par `unit_embed_contrastive_loss` (invariance intra-polygone sous plis/ombres/topo + rapprochement inter-polygones de même plaque propre + séparation des unités distinctes).
+   - **Validation locale CPU (commit `5e9d32f`)** :
+     - Warm-start exact `v2.2 → v2.3` (`missing = 8` clés uniquement dans `unit_embed_head`, écart de sortie principale avant entraînement = `0.00e+00`).
+     - Preuve d'apprentissage sur polygone identique fortement assombri (`×0.68`) : perte contrastive `0.4681 → 0.0002` en 30 pas CPU ; `propagate_codes_with_embeddings` retrouve le code `Qv` avec `conf = 1.0`.
+2. **Table attributaire `.gpkg` épurée par défaut** dans [`georas2vec/pipeline.py`](../georas2vec/pipeline.py) (`finish(..., debug_attrs=False)`) :
+   - Par défaut : uniquement `['id', 'code', 'name', 'age', 'lithology', 'legend_colour', 'geometry']` (zéro colonne de diagnostic bruyante).
+   - Mode diagnostic optionnel (`debug_attrs=True` ou `GEORAS2VEC_DEBUG_ATTRS=1`) : réactive `source`, `confidence`, `text_read`, `suggestions`, `map_colour`, `area_km2`.
+
+Fichiers bruts archivés dans [`docs/results_v4_dataset/`](results_v4_dataset/).

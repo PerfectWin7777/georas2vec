@@ -1,0 +1,73 @@
+{
+  "total_tiles": 43040,
+  "splits": {
+    "train": 39410,
+    "validation": 1778,
+    "test": 1852
+  },
+  "continents": {
+    "North America": 12492,
+    "Europe": 10523,
+    "Oceania": 7814,
+    "NorthAmerica": 5069,
+    "Africa": 3941,
+    "SouthAmerica": 1898,
+    "Asia": 1303
+  },
+  "regimes": {
+    "hf_v1_orig": 6600,
+    "topo_dense": 2428,
+    "topo_medium": 2373,
+    "clean": 2304,
+    "aug_aged_dirty": 2063,
+    "aug_combo_topo_aged": 2041,
+    "aug_combo_close_topo": 2033,
+    "aug_hillshade": 2028,
+    "aug_paper_fold": 2013,
+    "aug_bad_scan": 2002,
+    "aug_close_colors": 1988,
+    "aug_topo_dense": 1986,
+    "close_colors": 1686,
+    "aged_dirty": 1661,
+    "bad_scan": 1413,
+    "hillshade": 1392,
+    "paper_fold": 1382,
+    "combo_topo_aged": 1270,
+    "combo_close_topo": 979,
+    "topo": 709,
+    "standard": 643,
+    "real_brgm50k": 624,
+    "real_gmna": 280,
+    "hard_color": 271,
+    "hf_v2_anchor": 244,
+    "no_contacts": 224,
+    "hard_pattern": 223,
+    "physical_deg": 180
+  },
+  "kinds": {
+    "synthetic": 37122,
+    "real": 5918
+  },
+  "sources_top20": {
+    "GMNA": 5862,
+    "GA-Australia": 4164,
+    "GEO-LiM": 3290,
+    "BRGM-50k-synth": 2600,
+    "UNESCO-Ethiopia": 1990,
+    "USGS-California": 1820,
+    "Macrostrat-OC-Australia-East": 1750,
+    "Macrostrat-NA-Alaska": 1688,
+    "BRGM-50k": 1616,
+    "USGS-Nevada": 1560,
+    "Macrostrat-NA-Canada-West": 1469,
+    "Macrostrat-OC-Australia-WA": 1227,
+    "Macrostrat-EU-Norway": 1129,
+    "Macrostrat-Africa-SouthAfrica": 834,
+    "Macrostrat-NA-US-Appalachians": 766,
+    "Macrostrat-EU-Iberia": 670,
+    "Macrostrat-NA-Mexico": 655,
+    "USGS-NV": 650,
+    "Macrostrat-Asia-Oman-Iran": 595,
+    "USGS-AZ": 520
+  }
+}

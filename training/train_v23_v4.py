@@ -68,6 +68,16 @@ def _unpack_ink7(u8_mask):
     return out
 
 
+def _get_bytes(r, bkey, rawkey):
+    v = r.get(bkey)
+    if v is not None:
+        return v["bytes"] if isinstance(v, dict) else v
+    v = r.get(rawkey)
+    if v is not None:
+        return v["bytes"] if isinstance(v, dict) else v
+    return None
+
+
 class V4TrainDataset(Dataset):
     """Dataset PyTorch sur un pool de lignes Parquet compressées en RAM, retournant aussi `inst_gt` pour UnitEmbedHead."""
 
@@ -83,12 +93,12 @@ class V4TrainDataset(Dataset):
 
     def __getitem__(self, idx):
         r = self.rows[idx]
-        rgb = _decode_rgb(r["image"])
-        inst = _decode_inst(r["instances"])
-        flt = (_decode_u8(r["faults"]) > 0).astype(np.uint8)
-        has_plate = bool(r.get("has_plate", False)) and (r.get("plate") is not None)
-        plate = _decode_rgb(r["plate"]) if has_plate else None
-        ink_b = r.get("ink")
+        rgb = _decode_rgb(_get_bytes(r, "image_b", "image"))
+        inst = _decode_inst(_get_bytes(r, "inst_b", "instances"))
+        flt = (_decode_u8(_get_bytes(r, "flt_b", "faults")) > 0).astype(np.uint8)
+        pl_b = _get_bytes(r, "plate_b", "plate")
+        plate = _decode_rgb(pl_b) if (pl_b is not None and r.get("has_plate", True)) else None
+        ink_b = _get_bytes(r, "ink_b", "ink")
         ink7 = _unpack_ink7(_decode_u8(ink_b)) if ink_b is not None else None
 
         H, W = rgb.shape[:2]
@@ -144,10 +154,33 @@ def _read_parquet_rows(path, max_rows=None):
                  "image", "instances", "faults", "plate", "has_plate", "ink", "px_size_m"]
     pf = pq.ParquetFile(str(path))
     cols = [c for c in keep_cols if c in pf.schema_arrow.names]
-    df = pf.read(columns=cols).to_pandas()
-    if max_rows is not None and len(df) > max_rows:
-        df = df.iloc[:max_rows]
-    return df.to_dict(orient="records")
+    rows = []
+    for rg in range(pf.num_row_groups):
+        tbl = pf.read_row_group(rg, columns=cols).to_pylist()
+        for r in tbl:
+            src = str(r.get("source", ""))
+            im = r.get("image")
+            ins = r.get("instances")
+            fl = r.get("faults")
+            pl = r.get("plate")
+            ik = r.get("ink")
+            rows.append(dict(
+                id=str(r.get("id", "")),
+                source=src,
+                continent=str(r.get("continent", "Unknown")),
+                kind=str(r.get("kind", "synthetic")),
+                regime=str(r.get("regime", "standard")),
+                has_fault_gt=float(bool(r.get("has_fault_gt", True))),
+                has_plate=bool(r.get("has_plate", pl is not None)),
+                image_b=im["bytes"] if isinstance(im, dict) else im,
+                inst_b=ins["bytes"] if isinstance(ins, dict) else ins,
+                flt_b=fl["bytes"] if isinstance(fl, dict) else fl,
+                plate_b=(pl["bytes"] if isinstance(pl, dict) else pl) if pl is not None else None,
+                ink_b=(ik["bytes"] if isinstance(ik, dict) else ik) if ik is not None else None,
+            ))
+            if max_rows is not None and len(rows) >= max_rows:
+                return rows
+    return rows
 
 
 def download_v4_shards(hf_repo, data_dir: Path, max_train_shards=None):
@@ -180,11 +213,12 @@ def evaluate_unit_embed_matching(model, rows, device, max_tiles=40):
     model.eval()
     raw_ok = emb_ok = total_q = 0
     for r in rows[:max_tiles]:
-        if not r.get("has_plate") or r.get("plate") is None:
+        pl_b = _get_bytes(r, "plate_b", "plate")
+        if pl_b is None:
             continue
-        rgb = _decode_rgb(r["image"])
-        inst = _decode_inst(r["instances"])
-        plate = _decode_rgb(r["plate"]).astype(np.float32) / 255.0
+        rgb = _decode_rgb(_get_bytes(r, "image_b", "image"))
+        inst = _decode_inst(_get_bytes(r, "inst_b", "instances"))
+        plate = _decode_rgb(pl_b).astype(np.float32) / 255.0
         uids, cnts = np.unique(inst[inst > 0], return_counts=True)
         uids = uids[cnts >= 60]
         if len(uids) < 4:
@@ -252,9 +286,9 @@ def save_v23_visual_check(model, test_rows, out_path: Path, device, fthr=0.15):
     palette[0] = [25, 25, 28]
 
     for row_i, r in enumerate(picks):
-        rgb = _decode_rgb(r["image"])
-        inst = _decode_inst(r["instances"])
-        flt = (_decode_u8(r["faults"]) > 0).astype(np.uint8)
+        rgb = _decode_rgb(_get_bytes(r, "image_b", "image"))
+        inst = _decode_inst(_get_bytes(r, "inst_b", "instances"))
+        flt = (_decode_u8(_get_bytes(r, "flt_b", "faults")) > 0).astype(np.uint8)
         x = torch.from_numpy(np.ascontiguousarray(rgb).transpose(2, 0, 1)).unsqueeze(0).to(device)
         with torch.autocast(device.type, enabled=device.type == "cuda"):
             out = torch.sigmoid(model(x, return_aux=False).float())[0].cpu().numpy()
@@ -465,9 +499,17 @@ def main():
             )
 
         if step % args.eval_every == 0 or step == args.steps:
-            ev_ema = RP.quick_val(ema, val_sub, device=dev)
-            sc = ev_ema["score"]
-            row = {"step": step, "minutes": round((time.time() - t0) / 60.0, 2), "loss": round(acc_l["total"] / max(1, n_l), 4), **ev_ema}
+            sc, real_ar, syn_ar, brgm_ar, s_val = RP.val_score_v3(ema, val_sub, device=dev)
+            row = {
+                "step": step,
+                "minutes": round((time.time() - t0) / 60.0, 2),
+                "loss": round(acc_l["total"] / max(1, n_l), 4),
+                "ema_score": round(float(sc), 4),
+                "ema_reel": round(float(real_ar), 4),
+                "ema_synth": round(float(syn_ar), 4),
+                "ema_brgm": round(float(brgm_ar), 4) if not np.isnan(brgm_ar) else None,
+                "ema_F1": round(float(s_val.get("F1_failles", 0.0)), 4),
+            }
             hist.append(row)
             pd.DataFrame(hist).to_csv(out_dir / "history.csv", index=False)
             print("  VALIDATION (EMA):", json.dumps(row, ensure_ascii=False), flush=True)
