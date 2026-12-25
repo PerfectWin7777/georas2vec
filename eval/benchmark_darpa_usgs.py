@@ -379,6 +379,8 @@ def evaluate_v3_with_darpa_metrics(data_dir: Path, models: dict, device: torch.d
                 c3, k3, f3 = digmapper_line_metrics(gt_flt, flt_bin, tol_px=3)
                 c5, k5, f5 = digmapper_line_metrics(gt_flt, flt_bin, tol_px=5)
 
+            surf_n = m_geo.get("surf_n", 0)
+            surf_val = float(m_geo.get("surf_ok", 0)) / float(surf_n) if surf_n > 0 else float("nan")
             rows_out.append({
                 "model": mname,
                 "fthr": fthr,
@@ -388,8 +390,8 @@ def evaluate_v3_with_darpa_metrics(data_dir: Path, models: dict, device: torch.d
                 "poly_median_F1": pm["median_f1"],
                 "poly_mean_F1": pm["mean_f1"],
                 "poly_median_IoU": pm["median_iou"],
-                "ARAND": m_geo["arand"],
-                "surface": m_geo["surface"],
+                "ARAND": float(m_geo["ARAND"]),
+                "surface": surf_val,
                 "darpa_line_P": d_p,
                 "darpa_line_R": d_r,
                 "darpa_line_F1": d_f1,
