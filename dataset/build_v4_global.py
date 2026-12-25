@@ -438,11 +438,11 @@ def build_macrostrat_pillar(out_dir: Path, target_tiles: int = 36000, workers: i
                         cont_recs.extend(res)
                 print(f"  [Macrostrat/{cont}] {len(cont_recs)}/{per_cont_target} tuiles ({idx}/{len(jobs)} MVT, {time.time()-t0:.0f}s)", flush=True)
         cont_recs = cont_recs[:per_cont_target]
-        # Écrit par split pour faciliter le merge sans exploser la RAM
+        # Écrit par split en tranches de <=1000 tuiles (évite tout dépassement 2 Go PyArrow binary offset)
         for sp in ("train", "validation", "test"):
             sp_recs = [r for r in cont_recs if r["split"] == sp]
-            if sp_recs:
-                B3.write_v3_shard(sp_recs, str(staging / f"macro_{cont.lower()}_{sp}.parquet"))
+            for ci in range(0, len(sp_recs), 1000):
+                B3.write_v3_shard(sp_recs[ci : ci + 1000], str(staging / f"macro_{cont.lower()}_p{ci // 1000:02d}_{sp}.parquet"))
         done_marker.write_text(str(len(cont_recs)))
         total_saved += len(cont_recs)
         print(f"[DONE] Macrostrat/{cont}: {len(cont_recs)} tuiles en {time.time()-t0:.1f}s", flush=True)
@@ -521,7 +521,8 @@ def build_v3_mini_pillar(v3_dir: Path, out_dir: Path, train_aug_copies: int = 2,
             with ProcessPoolExecutor(max_workers=workers) as ex:
                 for res in ex.map(_augment_existing_row, jobs, chunksize=16):
                     aug_recs.extend(res)
-            B3.write_v3_shard(aug_recs, str(staging / "v3mini_aug_train.parquet"))
+            for ci in range(0, len(aug_recs), 1000):
+                B3.write_v3_shard(aug_recs[ci : ci + 1000], str(staging / f"v3mini_aug_p{ci // 1000:02d}_train.parquet"))
             print(f"  [v3_mini] augmented train: +{len(aug_recs)} tuiles en {time.time()-t0:.1f}s", flush=True)
 
     done_marker.write_text("ok")
@@ -575,7 +576,8 @@ def build_hf_v1_pillar(out_dir: Path, train_aug_copies: int = 2, workers: int = 
     for sp, recs in by_split.items():
         if not recs:
             continue
-        B3.write_v3_shard(recs, str(staging / f"hfv1_orig_{sp}.parquet"))
+        for ci in range(0, len(recs), 1000):
+            B3.write_v3_shard(recs[ci : ci + 1000], str(staging / f"hfv1_orig_p{ci // 1000:02d}_{sp}.parquet"))
         print(f"  [HF-v1] saved {sp}: {len(recs)} tuiles", flush=True)
 
     if train_aug_copies > 0 and by_split["train"]:
@@ -585,7 +587,8 @@ def build_hf_v1_pillar(out_dir: Path, train_aug_copies: int = 2, workers: int = 
         with ProcessPoolExecutor(max_workers=workers) as ex:
             for res in ex.map(_augment_existing_row, jobs, chunksize=16):
                 aug_recs.extend(res)
-        B3.write_v3_shard(aug_recs, str(staging / "hfv1_aug_train.parquet"))
+        for ci in range(0, len(aug_recs), 1000):
+            B3.write_v3_shard(aug_recs[ci : ci + 1000], str(staging / f"hfv1_aug_p{ci // 1000:02d}_train.parquet"))
         print(f"  [HF-v1] augmented train: +{len(aug_recs)} tuiles en {time.time()-t0:.1f}s", flush=True)
 
     done_marker.write_text("ok")
@@ -658,28 +661,31 @@ def merge_and_push_v4(out_dir: Path, push_hf: str = "", shard_size: int = 1000):
                 sp_path.unlink(missing_ok=True)  # libère le disque sur le pod
 
         for p in parts:
-            df_p = pd.read_parquet(p)
-            for r in df_p.to_dict(orient="records"):
-                rid = r["id"]
-                if rid in seen_ids:
-                    continue
-                seen_ids.add(rid)
-                if len(qc_samples) < 16:
-                    qk = (str(r.get("continent", "")), str(r.get("kind", "")), str(r.get("regime", "")))
-                    if qk not in seen_qc_keys:
-                        seen_qc_keys.add(qk)
-                        qc_samples.append({
-                            "image": r["image"],
-                            "continent": str(r.get("continent", "?")),
-                            "kind": str(r.get("kind", "?")),
-                            "regime": str(r.get("regime", "?")),
-                        })
-                buf_rows.append(r)
-                split_count += 1
-                if len(buf_rows) >= shard_size:
-                    flush_shard(buf_rows, shard_idx)
-                    shard_idx += 1
-                    buf_rows = []
+            pf = pq.ParquetFile(str(p))
+            for rg in range(pf.num_row_groups):
+                df_p = pf.read_row_group(rg).to_pandas()
+                for r in df_p.to_dict(orient="records"):
+                    rid = r["id"]
+                    if rid in seen_ids:
+                        continue
+                    seen_ids.add(rid)
+                    if len(qc_samples) < 16:
+                        qk = (str(r.get("continent", "")), str(r.get("kind", "")), str(r.get("regime", "")))
+                        if qk not in seen_qc_keys:
+                            seen_qc_keys.add(qk)
+                            qc_samples.append({
+                                "image": r["image"],
+                                "continent": str(r.get("continent", "?")),
+                                "kind": str(r.get("kind", "?")),
+                                "regime": str(r.get("regime", "?")),
+                            })
+                    buf_rows.append(r)
+                    split_count += 1
+                    if len(buf_rows) >= shard_size:
+                        flush_shard(buf_rows, shard_idx)
+                        shard_idx += 1
+                        buf_rows = []
+            p.unlink(missing_ok=True)  # libère le disque au fur et à mesure
         if buf_rows:
             flush_shard(buf_rows, shard_idx)
             shard_idx += 1
