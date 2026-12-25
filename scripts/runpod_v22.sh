@@ -119,7 +119,7 @@ WATCHDOG_PID=$!
 echo "=== [1/3] Installation des dépendances Python/SIG ==="
 pip install -q --no-cache-dir \
   segmentation-models-pytorch timm numba rasterio geopandas shapely pyarrow \
-  scikit-image scikit-learn pandas Pillow huggingface_hub scipy
+  scikit-image scikit-learn pandas Pillow huggingface_hub scipy matplotlib
 
 python3 -c "import torch, os; print('TORCH:', torch.__version__, 'CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU', 'CPUs:', os.cpu_count()); assert torch.cuda.is_available(), 'CUDA unavailable on this host!'"
 upload_logs_and_partials || true
