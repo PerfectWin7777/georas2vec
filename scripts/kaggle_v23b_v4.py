@@ -107,11 +107,16 @@ def main():
             env=env, log_fh=log_fh,
         )
 
-        v3_test_dir = "/kaggle/input/georas2vec-v3-mini"
-        if not Path(v3_test_dir).exists():
-            v3_test_dir = ""
+        v3_test_dir = Path("/kaggle/input/georas2vec-v3-mini")
+        if not v3_test_dir.exists() or not list(v3_test_dir.glob("test-*.parquet")):
+            raise RuntimeError(
+                "ERREUR FATALE : /kaggle/input/georas2vec-v3-mini (test gelé 367 tuiles) est absent ! "
+                "Attacher le dataset Kaggle `tonywinter/georas2vec-v3-mini` au kernel pour garder des scores "
+                "strictement comparables à v2.2 (ne jamais basculer silencieusement sur les 1 852 tuiles de v4)."
+            )
 
-        log("\n=== [3/3] Entraînement v2.3b (6 000 pas, 50% réel / 50% v4, --no-unit-embed) ===")
+        hf_subdir = os.environ.get("HF_SUBDIR", "v2.3b")  # v2.3b = référence sur v4 main ; v2.3c = second run sur v4 regen
+        log(f"\n=== [3/3] Entraînement {hf_subdir} (6 000 pas, 50% réel / 50% v4, --no-unit-embed, test gelé 367 tuiles) ===")
         cmd = [
             sys.executable, "-u", "training/train_v23_v4.py",
             "--hf-dataset", "PerfectWin/georas2vec-v4",
@@ -131,14 +136,13 @@ def main():
             "--shards-per-pool", "6",
             "--rotate-every", "600",
             "--val-max", "120",
+            "--v3-test-dir", str(v3_test_dir),
             "--push-hf", "PerfectWin/georas2vec-model",
-            "--hf-subdir", "v2.3b",
+            "--hf-subdir", hf_subdir,
         ]
-        if v3_test_dir:
-            cmd.extend(["--v3-test-dir", v3_test_dir])
 
         run_cmd(cmd, env=env, cwd=REPO_DIR, log_fh=log_fh)
-        log(f"\n=== [DONE] v2.3b terminé en {(time.time()-t0)/60.0:.1f} min ===")
+        log(f"\n=== [DONE] {hf_subdir} terminé en {(time.time()-t0)/60.0:.1f} min ===")
 
 
 if __name__ == "__main__":

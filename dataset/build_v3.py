@@ -236,6 +236,35 @@ def _norm_img_cell(v):
     return None
 
 
+def _norm_bounds(v):
+    if v is None:
+        return [0.0, 0.0, 0.0, 0.0]
+    lst = [float(x) for x in v]
+    return lst if len(lst) > 0 else [0.0, 0.0, 0.0, 0.0]
+
+
+def _norm_int(v, default=0):
+    if v is None:
+        return default
+    try:
+        if pd.isna(v):
+            return default
+    except (TypeError, ValueError):
+        pass
+    return int(v)
+
+
+def _norm_float(v, default=0.0):
+    if v is None:
+        return default
+    try:
+        if pd.isna(v):
+            return default
+    except (TypeError, ValueError):
+        pass
+    return float(v)
+
+
 def write_v3_shard(records, out_parquet):
     os.makedirs(os.path.dirname(out_parquet) or ".", exist_ok=True)
     cols = {}
@@ -244,13 +273,13 @@ def write_v3_shard(records, out_parquet):
         if name in ("image", "instances", "faults", "plate", "ink"):
             cols[name] = [_norm_img_cell(r.get(name)) for r in records]
         elif name == "bounds":
-            cols[name] = [[float(x) for x in (r.get(name) or [0.0, 0.0, 0.0, 0.0])] for r in records]
+            cols[name] = [_norm_bounds(r.get(name)) for r in records]
         elif name == "has_fault_gt":
-            cols[name] = [bool(r.get(name, True)) for r in records]
+            cols[name] = [bool(True if r.get(name) is None else r.get(name)) for r in records]
         elif name in ("n_instances", "fault_pixels"):
-            cols[name] = [int(r.get(name, 0) or 0) for r in records]
+            cols[name] = [_norm_int(r.get(name), 0) for r in records]
         elif name in ("land_fraction", "px_size_m"):
-            cols[name] = [float(r.get(name, 0.0) or 0.0) for r in records]
+            cols[name] = [_norm_float(r.get(name), 0.0) for r in records]
         else:
             cols[name] = [str(r.get(name, "") if r.get(name) is not None else "") for r in records]
     tbl = pa.Table.from_pydict(cols, schema=V3_ARROW_SCHEMA)

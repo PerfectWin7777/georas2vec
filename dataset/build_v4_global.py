@@ -624,7 +624,7 @@ def merge_and_push_v4(out_dir: Path, push_hf: str = "", shard_size: int = 1000):
             df_s = pd.DataFrame(rows_list).sample(frac=1.0, random_state=B3.CANONICAL_SEED + sidx).reset_index(drop=True)
             sp_path = out_dir / f"data/{split}-{sidx:05d}.parquet"
             sp_path.parent.mkdir(parents=True, exist_ok=True)
-            df_s.to_parquet(sp_path, index=False, compression="zstd")
+            B3.write_v3_shard(df_s.to_dict(orient="records"), str(sp_path))
             idx_parts.append(df_s[meta_cols])
             print(f"  [SHARD] {sp_path.name}: {len(df_s)} tuiles ({sp_path.stat().st_size/1e6:.1f} MB)", flush=True)
             if api is not None:

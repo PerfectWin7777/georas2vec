@@ -71,6 +71,31 @@ class TestV4Records(unittest.TestCase):
         with self.assertRaises(ValueError):
             B3.make_v3_record("t", "s", "c", "real", "train", "EPSG:3857", {"rgb": np.zeros((8, 8, 3), np.uint8), "inst": z, "flt": z, "ink": z})
 
+    def test_write_v3_shard_roundtrip_numpy_bounds_and_uniform_schema(self):
+        import tempfile
+        import pandas as pd
+        import pyarrow.parquet as pq
+
+        rec = V4._hf_v1_record(v1_row(), "train", 0, set())
+        self.assertIsNone(rec["plate"])
+        with tempfile.TemporaryDirectory() as td:
+            p1 = os.path.join(td, "s1.parquet")
+            p2 = os.path.join(td, "s2.parquet")
+            B3.write_v3_shard([rec], p1)
+            df1 = pd.read_parquet(p1)
+            # Pandas relit `bounds` en tableau numpy : write_v3_shard ne doit pas planter
+            rows_back = df1.to_dict(orient="records")
+            self.assertIsInstance(rows_back[0]["bounds"], np.ndarray)
+            B3.write_v3_shard(rows_back, p2)
+
+            pf2 = pq.ParquetFile(p2)
+            types = {f.name: str(f.type) for f in pf2.schema_arrow}
+            self.assertEqual(types["plate"], "struct<bytes: binary, path: string>")
+            self.assertEqual(types["ink"], "struct<bytes: binary, path: string>")
+            df2 = pd.read_parquet(p2)
+            self.assertEqual(df2.iloc[0]["image"]["bytes"], rec["image"]["bytes"])
+            self.assertEqual(float(df2.iloc[0]["px_size_m"]), 423.0)
+
 
 if __name__ == "__main__":
     unittest.main()

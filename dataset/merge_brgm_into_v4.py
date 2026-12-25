@@ -132,10 +132,13 @@ def main():
             print(f"  [SKIP] {sf}: 0 new rows after dedup", flush=True)
             continue
 
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import build_v3 as B3
         df_out = pd.DataFrame(keep_rows)
         target_name = f"data/train-{next_idx:05d}.parquet"
         out_pq = work / f"train-{next_idx:05d}.parquet"
-        df_out.to_parquet(out_pq, index=False, compression="zstd")
+        B3.write_v3_shard(keep_rows, str(out_pq))
         sz_mb = out_pq.stat().st_size / 1e6
         api.upload_file(
             path_or_fileobj=str(out_pq),
