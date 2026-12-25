@@ -140,7 +140,9 @@
    "url": null,
    "licence": "CC BY-SA (UNESCO IHP-WINS / Czech Geological Survey)",
    "page": "https://ihp-wins.unesco.org/dataset/geological-map-ethiopia-1-1m",
-   "note": "Téléchargement soumis à autorisation sur IHP-WINS : déposer le zip obtenu dans files/ de l'archive HF."
+   "note": "Téléchargement restreint sur IHP-WINS ; copie d'origine : dataset Kaggle privé tonywinter/geocarto-sources, reprise dans l'archive HF.",
+   "sha256": "cbe05e8594dd10f3add5283c8372572bf778900126602add6b2f77be3c409421",
+   "bytes": 9135778
   }
  }
 }

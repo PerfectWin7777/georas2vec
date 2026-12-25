@@ -302,8 +302,9 @@ MVT_PX = 2 * G.TILE + 2 * G.PAD            # une tuile MVT couvre 2 x 2 tuiles d
 
 
 def render_macrostrat_mvt(raw_bytes: bytes, region: str, continent: str, z: int, x: int, y: int, n_crops: int = 3, seed: int = 0,
-                          topo="auto"):
-    """Découpe une tuile Macrostrat en quarts de 512 px et les fait imprimer puis scanner par `build_tiles` / `map_renderer`."""
+                          topo="auto", accept=None, tag=""):
+    """Découpe une tuile Macrostrat en quarts de 512 px et les fait imprimer puis scanner par `build_tiles` / `map_renderer`.
+    accept(x0, y0, x1, y1) -> False : quart refusé avant le rendu. tag : suffixe d'identifiant (autre édition du même quart)."""
     rng = random.Random(seed)
     src = mvt_source(raw_bytes, region, continent, z, x, y, rng)
     if src is None:
@@ -326,6 +327,8 @@ def render_macrostrat_mvt(raw_bytes: bytes, region: str, continent: str, z: int,
         regime = sample_v4_regime(rng)
         nrng = np.random.default_rng([seed & 0x7FFFFFFF, z, x, y, qi])
         x0, y1 = X0 + (G.PAD + c * G.TILE) * px, Y1 - (G.PAD + r * G.TILE) * px
+        if accept is not None and not accept(x0, y1 - G.TILE * px, x0 + G.TILE * px, y1):
+            continue
         res = G.tile_from_window(src, x0, y1, px, nrng, v4_regime_overrides(regime, rng), layers=True, topo=topo, check=check)
         if res is None:
             continue
@@ -334,7 +337,7 @@ def render_macrostrat_mvt(raw_bytes: bytes, region: str, continent: str, z: int,
         plate, ink7 = ed.pop("_plate"), ed.pop("_ink7")
         ed.pop("_ink")
         meta["px_size_m"] = round(px / math.cosh(y1 / 6378137.0), 2)          # taille au sol : Mercator dilate de 1 / cos(latitude)
-        records.append(B3.make_v3_record(f"macro_{region}_{z}_{x}_{y}_q{qi}", src.name, continent, "synthetic", macro_block_split(z, x, y),
+        records.append(B3.make_v3_record(f"macro_{region}_{z}_{x}_{y}_q{qi}{tag}", src.name, continent, "synthetic", macro_block_split(z, x, y),
                                          "EPSG:3857", {
             "rgb": rgb, "inst": inst, "flt": flt, "plate": plate, "ink_bm": B3.pack_ink_bitmask(ink7),
             "has_fault_gt": src.faults is not None, "regime": regime, "meta": meta, "units": G.inst_units(src, inst, Uf),
