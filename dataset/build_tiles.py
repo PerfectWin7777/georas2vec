@@ -159,6 +159,20 @@ def _read(path, **kw):
     return gpd.read_file(path, **kw)
 
 
+def printed_code(code, sgmc=""):
+    """Étiquette telle qu'imprimée sur une carte, et non telle que codée dans la base de données.
+
+    Dans les bases USGS, « @ », « & », « _ » ou un « ? » isolé sont des touches de police : Trias, Pennsylvanien,
+    Cambrien... SGMC_LABEL donne l'équivalent en clair (« @Pcs » -> « TRPcs;0 » -> « TRPcs »).
+    Les suffixes « _h », « .ml » (Australie) et les « * » (GMNA) sont des notes de base, jamais imprimées."""
+    code = str(code).strip()
+    if sgmc and re.search(r"[^A-Za-z0-9]", code):
+        code = re.sub("CA", "Є", str(sgmc).split(";")[0].replace("PA", "IP"))
+    code = re.sub(r"[*;]+", "", code)
+    code = re.sub(r"(_[a-z]?|\.[a-z]{1,2}_?)$", "", code)
+    return "" if code.lower() in ("none", "nan", "playa", "?") else code
+
+
 def build_units(g, key, code, age, lith, order=None):
     """Attribue un uid par unité (clé) et construit la table des unités."""
     g = g.copy()
@@ -168,7 +182,7 @@ def build_units(g, key, code, age, lith, order=None):
     g["order"] = order if order is not None else 0
     first = g.drop_duplicates("uid").set_index("uid").sort_index()
     tab = pd.DataFrame(index=first.index)
-    tab["code"] = (first[code] if code in first else first["_key"]).fillna("").astype(str).str.slice(0, 10)
+    tab["code"] = (first[code] if code in first else first["_key"]).fillna("").astype(str).map(printed_code).str.slice(0, 10)
     tab["age"] = (first[age] if isinstance(age, str) else age(first)).fillna("").astype(str)
     tab["lith"] = (first[lith] if isinstance(lith, str) else lith(first)).fillna("").astype(str)
     tab["rgb"] = [base_color(a, l) for a, l in zip(tab.age, tab.lith)]
@@ -246,7 +260,10 @@ ARC_CONCEALED = {32, 52, 53, 57, 58, 90, 92, 100, 115, 116}
 def load_usgs_state(poly_shp, arc_shp, name, simplify_m=30):
     g = _clean(_read(poly_shp), "EPSG:5070", simplify_m)
     g = g[~g["ORIG_LABEL"].astype(str).str.lower().isin(["water", "h2o"])].reset_index(drop=True)
-    units, tab = build_units(g, "ORIG_LABEL", "ORIG_LABEL", "UNIT_AGE",
+    # Californie et Nevada : leurs étiquettes sont déjà en clair, un « ? » y est un vrai doute du géologue
+    clear = name in ("USGS-California", "USGS-Nevada") or "SGMC_LABEL" not in g
+    g["print"] = [printed_code(c, "" if clear else s) for c, s in zip(g.ORIG_LABEL, g.ORIG_LABEL if clear else g.SGMC_LABEL)]
+    units, tab = build_units(g, "ORIG_LABEL", "print", "UNIT_AGE",
                              lambda d: d["ROCKTYPE1"].fillna("").astype(str) + " " + d["ROCKTYPE2"].fillna("").astype(str))
     a = _read(arc_shp, columns=["ARC_CODE"]).to_crs("EPSG:5070")
     a = a[a["ARC_CODE"].isin(ARC_FAULT)].reset_index(drop=True)

@@ -68,5 +68,14 @@ class TestRebuild(unittest.TestCase):
             self.assertEqual(rep["anomalies"], {"ancienne tuile synthétique": 1})
 
 
+class PrintedCodes(unittest.TestCase):
+    def test_codes_de_base_de_donnees_jamais_imprimes(self):
+        import build_tiles as G
+        for code, sgmc, want in [("@Pcs", "TRPcs;0", "TRPcs"), ("P&m", "PPAm;0", "PIPm"), ("_l", "CAl;0", "Єl"), ("K2;2", "K2;2", "K2"),
+                                 ("?m", "TRm;0", "TRm"), ("Kl?", "", "Kl?"), ("?uKv*", "", "?uKv"), ("CPdtb_h", "", "CPdtb"),
+                                 ("ALk.mh", "", "ALk"), ("c4b-c(BB)", "", "c4b-c(BB)"), ("none", "", ""), ("βN1", "", "βN1")]:
+            self.assertEqual(G.printed_code(code, sgmc), want)
+
+
 if __name__ == "__main__":
     unittest.main()
