@@ -9,6 +9,7 @@
     python dataset/rebuild_v4.py reals                   # vrais scans + leurs copies dégradées
     python dataset/rebuild_v4.py merge                   # mélange, data/*.parquet, index.csv
     python dataset/rebuild_v4.py check                   # contrôle indépendant du résultat
+Sur un petit disque : `synth` et `reals` avec `--push --drop-local`, puis `merge --remote --passes 4` et `check --remote`.
 """
 import argparse
 import collections
@@ -42,6 +43,7 @@ import fetch_sources as FS  # noqa: E402
 REPO, BASE_REV, BRANCH = "PerfectWin/georas2vec-v4", "f2d57883", "regen"
 SPLITS = ("train", "validation", "test")
 SEED = 2026
+PER_FILE = 1000                                          # tuiles par fichier final
 PROTECTED = Path(__file__).with_name("protected_eval.json")
 # 009 et 034 sont entièrement couverts par des tuiles val/test de GEO-LiM : la garde anti-fuite y refuse tout, 066 et 004 les remplacent
 BRGM = dict(BM.BRGM_SPLITS, train=["029", "021", "063", "073", "066", "004", "088", "024"])
@@ -440,52 +442,148 @@ def run_protect(a):
 
 
 # ------------------------------------------------------------------------------------------------ fusion
+def _pull(name, tmp):
+    """Télécharge un fichier de la branche de travail et contrôle sa taille."""
+    from huggingface_hub import HfApi, hf_hub_download
+    for k in range(6):
+        try:
+            p = Path(hf_hub_download(REPO, name, repo_type="dataset", revision=BRANCH, token=FS.token(), local_dir=tmp))
+            size = HfApi(token=FS.token()).get_paths_info(REPO, [name], repo_type="dataset", revision=BRANCH)[0].size
+            if p.stat().st_size == size:
+                return p
+            p.unlink()
+        except Exception:
+            if k == 5:
+                raise
+        time.sleep(random.uniform(2, 6) * (k + 1))
+    raise RuntimeError(f"téléchargement incomplet : {name}")
+
+
+def remote_files(prefix):
+    from huggingface_hub import HfApi
+    return sorted(f for f in HfApi(token=FS.token()).list_repo_files(REPO, repo_type="dataset", revision=BRANCH)
+                  if f.startswith(prefix) and f.endswith(".parquet"))
+
+
+def _remote_splits(name):
+    from huggingface_hub import HfFileSystem
+    with HfFileSystem(token=FS.token()).open(f"datasets/{REPO}@{BRANCH}/{name}", block_size=2 ** 18) as h:
+        return pq.ParquetFile(h).read(columns=["split"])["split"].to_pylist()
+
+
+def iter_files(names, tmp, ahead=3):
+    """Fichiers distants un par un, dans l'ordre, avec `ahead` téléchargements d'avance ; chacun est effacé après usage."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(ahead) as ex:
+        queue, rest = collections.deque(), iter(names)
+        for f in [x for _, x in zip(range(ahead), rest)]:
+            queue.append(ex.submit(_pull, f, tmp))
+        while queue:
+            p = queue.popleft().result()
+            yield p
+            p.unlink()
+            f = next(rest, None)
+            if f:
+                queue.append(ex.submit(_pull, f, tmp))
+
+
+def _push_final(p, name):
+    from huggingface_hub import HfApi
+    api = HfApi(token=FS.token())
+    assert BRANCH != "main"
+    for k in range(6):
+        try:
+            api.upload_file(path_or_fileobj=str(p), path_in_repo=f"final/{name}", repo_id=REPO, repo_type="dataset", revision=BRANCH)
+            break
+        except Exception:
+            if k == 5:
+                raise
+            time.sleep(random.uniform(2, 6) * (k + 1))
+    info = api.get_paths_info(REPO, [f"final/{name}"], repo_type="dataset", revision=BRANCH)
+    assert info and info[0].size == Path(p).stat().st_size, f"envoi incomplet : {name}"
+
+
 def run_merge(a):
-    """Mélange global en mémoire bornée : chaque ligne part au hasard dans un des fichiers finaux."""
-    parts, out = sorted(Path(a.out).glob("*.parquet")), Path(a.final) / "data"
-    out.mkdir(parents=True, exist_ok=True)
-    count = collections.Counter()
-    for p in parts:
-        count.update(pq.read_table(p, columns=["split"])["split"].to_pylist())
-    n = {s: max(1, round(c / 1000)) for s, c in count.items()}
-    rng, W, buf, rows = np.random.default_rng(SEED), {}, collections.defaultdict(list), []
+    """Mélange global en mémoire bornée : chaque ligne part au hasard dans un des fichiers finaux.
+    Avec --remote, les parts sont lues sur HF et les fichiers finaux envoyés dans `final/` ; --passes N relit les parts N fois et n'écrit
+    à chaque passage qu'un N-ième des fichiers finaux, pour tenir sur un petit disque. Le tirage est le même quel que soit N."""
     import pyarrow as pa
-    seen, twins = set(), 0
+    out, tmp = Path(a.final) / "data", Path(a.final) / "_tmp"
+    out.mkdir(parents=True, exist_ok=True)
+    names = remote_files("parts/") if a.remote else sorted(Path(a.out).glob("*.parquet"))
+    count = collections.Counter()
+    if a.remote:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(8) as ex:
+            for x in ex.map(_remote_splits, names):
+                count.update(x)
+    else:
+        for p in names:
+            count.update(pq.read_table(p, columns=["split"])["split"].to_pylist())
+    n = {s: max(1, round(c / PER_FILE)) for s, c in count.items()}
+    print(f"[FUSION] {len(names)} parts, {dict(count)} tuiles -> {n} fichiers", flush=True)
+    for turn in range(a.passes):
+        done = Path(a.final) / f"_pass{turn}of{a.passes}.ok"
+        if a.remote and done.exists():
+            continue
+        rng, shuf, W, buf, rows = np.random.default_rng(SEED), np.random.default_rng([SEED, turn]), {}, collections.defaultdict(list), []
+        seen, twins = set(), 0
 
-    def flush(key):
-        if key not in W:
-            W[key] = pq.ParquetWriter(out / f"{key[0]}-{key[1]:05d}.parquet", B3.V3_ARROW_SCHEMA, compression="zstd")
-        t = pa.concat_tables(buf.pop(key))
-        W[key].write_table(t.take(pa.array(rng.permutation(len(t)))))
+        def flush(key):
+            if key not in W:
+                W[key] = pq.ParquetWriter(out / f"{key[0]}-{key[1]:05d}.parquet", B3.V3_ARROW_SCHEMA, compression="zstd")
+            t = pa.concat_tables(buf.pop(key))
+            W[key].write_table(t.take(pa.array(shuf.permutation(len(t)))))
 
-    for p in parts:
-        for b in pq.ParquetFile(p).iter_batches(batch_size=100):
-            t = pa.Table.from_batches([b]).cast(B3.V3_ARROW_SCHEMA)
-            keep = []                                       # deux régions Macrostrat voisines peuvent rendre la même tuile
-            for i, (kind, im) in enumerate(zip(t["kind"].to_pylist(), t["image"].to_pylist())):
-                h = hashlib.sha256(im["bytes"]).digest()
-                if kind == "real" or h not in seen:
-                    keep.append(i)
-                seen.add(h)
-            twins += len(t) - len(keep)
-            t = t.take(pa.array(keep, pa.int64()))
-            rows.append(t.select(["id", "source", "continent", "kind", "split", "regime", "has_fault_gt", "n_instances", "land_fraction", "fault_pixels", "px_size_m"]).to_pandas())
-            for i, s in enumerate(t["split"].to_pylist()):
-                key = (s, int(rng.integers(n[s])))
-                buf[key].append(t.slice(i, 1).combine_chunks())
-                if len(buf[key]) >= 40:
-                    flush(key)
-    for key in list(buf):
-        flush(key)
-    for w in W.values():
-        w.close()
-    idx = pd.concat(rows, ignore_index=True)
-    idx.to_csv(Path(a.final) / "index.csv", index=False)
-    print(idx.groupby(["kind", "split"]).size().to_string(), flush=True)
-    print(f"[FUSION] {twins} tuiles synthétiques identiques retirées", flush=True)
+        for p in (iter_files(names, tmp) if a.remote else names):
+            for b in pq.ParquetFile(p).iter_batches(batch_size=100):
+                t = pa.Table.from_batches([b]).cast(B3.V3_ARROW_SCHEMA)
+                keep = []                                       # deux régions Macrostrat voisines peuvent rendre la même tuile
+                for i, (kind, im) in enumerate(zip(t["kind"].to_pylist(), t["image"].to_pylist())):
+                    h = hashlib.sha256(im["bytes"]).digest()
+                    if kind == "real" or h not in seen:
+                        keep.append(i)
+                    seen.add(h)
+                twins += len(t) - len(keep)
+                t = t.take(pa.array(keep, pa.int64()))
+                rows.append(t.select(["id", "source", "continent", "kind", "split", "regime", "has_fault_gt", "n_instances", "land_fraction", "fault_pixels", "px_size_m"]).to_pandas())
+                for i, s in enumerate(t["split"].to_pylist()):
+                    key = (s, int(rng.integers(n[s])))
+                    if key[1] % a.passes != turn:
+                        continue
+                    buf[key].append(t.slice(i, 1).combine_chunks())
+                    if len(buf[key]) >= 40:
+                        flush(key)
+        for key in list(buf):
+            flush(key)
+        for w in W.values():
+            w.close()
+        if a.remote:
+            for key in W:
+                p = out / f"{key[0]}-{key[1]:05d}.parquet"
+                _push_final(p, f"data/{p.name}")
+                p.unlink()
+            done.write_text("ok")
+        print(f"[FUSION] passage {turn + 1}/{a.passes} : {len(W)} fichiers écrits", flush=True)
+    if rows:
+        idx = pd.concat(rows, ignore_index=True)
+        idx.to_csv(Path(a.final) / "index.csv", index=False)
+        if a.remote:
+            _push_final(Path(a.final) / "index.csv", "index.csv")
+        print(idx.groupby(["kind", "split"]).size().to_string(), flush=True)
+        print(f"[FUSION] {twins} tuiles synthétiques identiques retirées", flush=True)
 
 
 # ------------------------------------------------------------------------------------------------ contrôle
+def _check_remote(name):
+    """Contrôle le fichier tel qu'il est publié : téléchargé, lu, effacé."""
+    p = _pull(name, _CTX["tmp"])
+    try:
+        return _check_file(str(p))
+    finally:
+        p.unlink()
+
+
 def _check_file(p):
     from scipy import ndimage as ndi
     out = []
@@ -530,9 +628,13 @@ def _check_file(p):
 
 
 def run_check(a):
-    files = sorted(Path(a.final, "data").glob("*.parquet")) or sorted(Path(a.out).glob("*.parquet"))
+    if a.remote:
+        _CTX["tmp"], files, job = str(Path(a.final) / "_tmp"), remote_files("final/data/"), _check_remote
+        assert files, "aucun fichier dans final/data/"
+    else:
+        files, job = sorted(Path(a.final, "data").glob("*.parquet")) or sorted(Path(a.out).glob("*.parquet")), _check_file
     with mp.get_context("fork").Pool(a.workers) as pool:
-        d = pd.DataFrame([r for x in pool.imap_unordered(_check_file, map(str, files)) for r in x])
+        d = pd.DataFrame([r for x in pool.imap_unordered(job, map(str, files)) for r in x])
     rep = {"tuiles": len(d), "par_type": {f"{k[0]}/{k[1]}": int(v) for k, v in d.groupby(["kind", "split"]).size().items()},
            "anomalies": d[d.err != ""].err.value_counts().to_dict(), "ids_en_double": int(d.id.duplicated().sum()),
            "images_en_double": int(d.sha.duplicated().sum()), "contact_p99_max_px": float(d.contact.max()), "contact_p99_median_px": float(d.contact.median()),
@@ -566,6 +668,8 @@ def main():
     ap.add_argument("--push", action="store_true", help=f"envoie chaque fichier dans parts/ sur la branche HF `{BRANCH}`")
     ap.add_argument("--drop-local", action="store_true", help="avec --push : efface la copie locale une fois l'envoi vérifié")
     ap.add_argument("--compare-main", action="store_true", help="check : compare l'empreinte des vrais scans à celle de main")
+    ap.add_argument("--remote", action="store_true", help="merge / check : lit et écrit sur la branche de travail HF au lieu du disque")
+    ap.add_argument("--passes", type=int, default=1, help="merge : nombre de relectures des parts (moins de disque)")
     a = ap.parse_args()
     {"protect": run_protect, "synth": run_synth, "reals": run_reals, "merge": run_merge, "check": run_check}[a.step](a)
 

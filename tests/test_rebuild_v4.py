@@ -1,11 +1,13 @@
 """Reconstruction du v4 : garde anti-fuite, manifeste des sources, fusion et contrôle."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -52,7 +54,7 @@ class TestRebuild(unittest.TestCase):
             parts.mkdir()
             recs = [record(i, "train", 6e5 + 6000 * i) for i in range(5)] + [record(9, "test", 7e5)]
             B3.write_v3_shard(recs, str(parts / "syn_a.parquet"))
-            a = types.SimpleNamespace(out=str(parts), final=str(Path(d, "final")), workers=2, compare_main=False)
+            a = types.SimpleNamespace(out=str(parts), final=str(Path(d, "final")), workers=2, compare_main=False, remote=False, passes=1)
             R.run_merge(a)
             R.run_check(a)
             rep = json.loads(Path(a.final, "check_report.json").read_text())
@@ -66,6 +68,44 @@ class TestRebuild(unittest.TestCase):
             rep = json.loads(Path(a.final, "check_report.json").read_text())
             self.assertEqual(rep["train_synth_touchant_val_test"], 1)
             self.assertEqual(rep["anomalies"], {"ancienne tuile synthétique": 1})
+
+    def test_remote_merge_in_several_passes_equals_local_merge(self):
+        import pyarrow.parquet as pq
+        with tempfile.TemporaryDirectory() as d:
+            hub, parts = Path(d, "hub"), Path(d, "hub", "parts")
+            parts.mkdir(parents=True)
+            for k in range(3):
+                B3.write_v3_shard([record(10 * k + i, "train", 6e5 + 6000 * (10 * k + i)) for i in range(4)], str(parts / f"syn_{k}.parquet"))
+            twin = record(21, "train", 6e5 + 6000 * 21)                                    # même image qu'une autre tuile
+            twin["id"] = "syn4_t_train_00099"
+            B3.write_v3_shard([twin, record(50, "test", 9e5)], str(parts / "syn_9.parquet"))
+
+            def pull(name, tmp):
+                Path(tmp).mkdir(parents=True, exist_ok=True)
+                return Path(shutil.copy(hub / name, Path(tmp) / Path(name).name))
+
+            def push(p, name):
+                q = hub / "final" / name
+                q.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(p, q)
+
+            def listing(prefix):
+                return sorted(str(p.relative_to(hub)) for p in hub.rglob("*.parquet") if str(p.relative_to(hub)).startswith(prefix))
+
+            def content(folder):
+                return {p.name: sorted(pq.read_table(p, columns=["id"])["id"].to_pylist()) for p in Path(folder).glob("*.parquet")}
+            base = dict(out=str(parts), workers=2, compare_main=False)
+            with mock.patch.multiple(R, PER_FILE=3, _pull=pull, _push_final=push, remote_files=listing,
+                                     _remote_splits=lambda f: pq.read_table(hub / f, columns=["split"])["split"].to_pylist()):
+                R.run_merge(types.SimpleNamespace(final=str(Path(d, "local")), remote=False, passes=1, **base))
+                far = types.SimpleNamespace(final=str(Path(d, "far")), remote=True, passes=3, **base)
+                R.run_merge(far)
+                self.assertEqual(content(hub / "final" / "data"), content(Path(d, "local", "data")))
+                self.assertGreater(len(content(hub / "final" / "data")), 2)
+                self.assertEqual(list(Path(d, "far").rglob("*.parquet")), [])               # rien ne reste sur le disque
+                R.run_check(far)
+            rep = json.loads(Path(d, "far", "check_report.json").read_text())
+            self.assertEqual((rep["tuiles"], rep["anomalies"], rep["images_en_double"], rep["ids_en_double"]), (13, {}, 0, 0))
 
 
 class PrintedCodes(unittest.TestCase):
